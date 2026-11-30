@@ -66,7 +66,7 @@ in
     };
 
     plausible = {
-      enable = lib.mkEnableOption "Plausible analytics proxy on Nginx";
+      enable = lib.mkEnableOption "Plausible analytics proxy and script injection on Nginx";
 
       domain = lib.mkOption {
         type = lib.types.str;
@@ -78,6 +78,12 @@ in
         type = lib.types.str;
         default = "http://127.0.0.1:8007";
         description = "Internal upstream URL for the Plausible Analytics server.";
+      };
+
+      siteDomain = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Domain reported in the Plausible data-domain attribute; defaults to the primary domain (without leading www.) when null.";
       };
     };
   };
@@ -113,6 +119,11 @@ in
           enablePlausibleProxy = true;
           plausibleDomain = cfg.plausible.domain;
           plausibleUpstream = cfg.plausible.upstream;
+          plausibleSiteDomain =
+            if cfg.plausible.siteDomain != null then
+              cfg.plausible.siteDomain
+            else
+              lib.removePrefix "www." cfg.domain;
         }
       )
     );
