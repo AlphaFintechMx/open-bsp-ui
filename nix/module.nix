@@ -86,6 +86,12 @@ in
         description = "Domain reported in the Plausible data-domain attribute; defaults to the primary domain (without leading www.) when null.";
       };
     };
+
+    envFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Path to a managed environment file (e.g. from sops-nix) symlinked to \${appDir}/.env for Vite builds.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -136,6 +142,6 @@ in
     systemd.tmpfiles.rules = [
       "z ${cfg.appDir} 0755 ${cfg.user} ${cfg.group} -"
       "Z ${cfg.rootDir} 0755 ${cfg.user} ${cfg.group} -"
-    ];
+    ] ++ lib.optional (cfg.envFile != null) "L+ ${cfg.appDir}/.env - - - - ${cfg.envFile}";
   };
 }
