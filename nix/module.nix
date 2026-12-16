@@ -136,7 +136,6 @@ in
 
     environment.systemPackages = [
       (pkgs.callPackage ./update-open-bsp-ui.nix { })
-      pkgs.nodejs
     ];
 
     systemd.tmpfiles.rules = [

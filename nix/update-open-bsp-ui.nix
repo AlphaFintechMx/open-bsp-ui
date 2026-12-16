@@ -1,8 +1,9 @@
-{ pkgs }:
+{ pkgs, lib }:
 
 pkgs.writeShellScriptBin "update-open-bsp-ui" ''
   #!${pkgs.bash}/bin/bash
   set -e
+  export PATH="${lib.makeBinPath [ pkgs.git pkgs.nodejs pkgs.coreutils pkgs.gnugrep ]}:$PATH"
 
   ${pkgs.gum}/bin/gum style --border rounded --align center --margin "1" --padding "1 2" --foreground "#25D366" --border-foreground "#25D366" --bold "OpenBSP UI - WhatsApp & Instagram Web"
 
