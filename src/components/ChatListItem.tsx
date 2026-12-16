@@ -1,11 +1,14 @@
+import { usePublicationName } from "@/hooks/usePublicationName";
 import { type ReactNode, useContext } from "react";
 import Avatar from "./Avatar";
 import { getHighestStatus, getStatusIcon } from "@/utils/MessageStatusUtils";
 import useBoundStore from "@/stores/useBoundStore";
+import { Filters } from "@/stores/uiSlice";
 import {
   contactName,
   type Draft,
   type InstagramContactAddressExtra,
+  type TikTokContactAddressExtra,
   type MessageRow,
   type OutgoingStatus,
   isInternal,
@@ -24,15 +27,33 @@ import localizedFormat from "dayjs/plugin/localizedFormat";
 dayjs.extend(localizedFormat);
 import { TickContext } from "@/contexts/useTick";
 import { useTranslation } from "@/hooks/useTranslation";
-import { AtSign } from "lucide-react";
-import { mediaCategory } from "./Message/media";
+import { AtSign, ExternalLink } from "lucide-react";
+import {
+  bundleLabel,
+  bundleMedia,
+  bundleText,
+  mediaCategory,
+  shareLabel,
+  unsupportedLabel,
+} from "./Message/media";
 
 import { useCurrentAgent, useCurrentAgents } from "@/queries/useAgents";
-import { useContactAddress } from "@/queries/useContactsAddresses";
+import {
+  contactPicture,
+  useContactAddress,
+} from "@/queries/useContactsAddresses";
+import { useMediaUrl } from "@/queries/useStoredImage";
+import { useSeen } from "@/hooks/useSeen";
 import { formatPhoneNumber, nameInitials } from "@/utils/FormatUtils";
+import { useContactName } from "@/queries/useContacts";
 import { useNavigate } from "@tanstack/react-router";
+import { interactiveText } from "./Message/interactive";
+import { isReaction, isRemoval, reactionEmoji } from "@/utils/ReactionUtils";
 
-function mediaPreview(t: (content: string) => ReactNode, message?: MessageRow) {
+export function mediaPreview(
+  t: (content: string) => ReactNode,
+  message?: MessageRow,
+) {
   let mediaIcon = null;
   let mediaIconClass = "mr-[3px]";
   let mediaPreviewContent: ReactNode = "";
@@ -55,6 +76,24 @@ function mediaPreview(t: (content: string) => ReactNode, message?: MessageRow) {
       </div>
     );
     mediaPreviewContent = t("Contenido multimedia no disponible");
+    return { mediaIcon, mediaPreviewContent };
+  }
+
+  // Several media: their words, or what they are (3 photos), by the icon of
+  // what they are.
+  if (message.content.type === "parts") {
+    const label = bundleLabel(
+      bundleMedia(message.content.parts),
+      t as (text: string) => string,
+    );
+    mediaIcon = (
+      <div>
+        <svg className={`${mediaIconClass} h-[20px] w-[16px]`}>
+          <use href={`/icons.svg#chat-${label.icon}`} />
+        </svg>
+      </div>
+    );
+    mediaPreviewContent = bundleText(message.content) ?? label.text;
     return { mediaIcon, mediaPreviewContent };
   }
 
@@ -88,7 +127,7 @@ function mediaPreview(t: (content: string) => ReactNode, message?: MessageRow) {
     case "audio":
       mediaIconClass += " h-[20px] w-[12px]";
 
-      if (status === "read") {
+      if (status === "read" || status === "played") {
         mediaIconClass += " text-primary";
       }
 
@@ -129,15 +168,15 @@ function mediaPreview(t: (content: string) => ReactNode, message?: MessageRow) {
   return { mediaIcon, mediaPreviewContent };
 }
 
-function statusIcon(status: OutgoingStatus) {
-  const { icon, color } = getStatusIcon(getHighestStatus(status));
+function statusIcon(status: OutgoingStatus, timestamp: string) {
+  const { icon, color } = getStatusIcon(getHighestStatus(status, timestamp));
 
   return (
     <div>
       <svg
         className={
           `h-[18px] mr-[2px] ${color}` +
-          (icon === "clock" ? " w-[14px]" : " w-[18px]")
+          (icon === "clock" || icon === "calendar" ? " w-[14px]" : " w-[18px]")
         }
       >
         <use href={`/icons.svg#chat-${icon}`} />
@@ -178,6 +217,15 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
     conversation?.service,
     peer,
   );
+  const personName = useContactName(
+    conversation && peer
+      ? {
+          service: conversation.service,
+          address: peer,
+          extra: contactAddress?.extra,
+        }
+      : null,
+  );
 
   const { data: agent } = useCurrentAgent();
   const { data: agents } = useCurrentAgents();
@@ -188,8 +236,11 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
       [],
   );
 
-  // If the role is not admin, then do not show internal messages.
-  const mostRecent = messages?.find((m) => isAdmin || !isInternal(m));
+  // If the role is not admin, then do not show internal messages. A reaction
+  // taken away has nothing to show.
+  const mostRecent = messages?.find(
+    (m) => (isAdmin || !isInternal(m)) && !isRemoval(m),
+  );
 
   // Attribution, by the same rule the chat bubbles use: a preview says who
   // spoke only where more than one party could have. In contact space that is
@@ -206,28 +257,46 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
     conversation?.service,
     previewSenderAddress,
   );
+  const previewPersonName = useContactName(
+    conversation && previewSenderAddress
+      ? {
+          service: conversation.service,
+          address: previewSenderAddress,
+          extra: previewSender?.extra,
+        }
+      : null,
+  );
 
   const membershipExtra = useBoundStore((state) =>
     state.chat.membershipExtras.get(itemId),
   );
   const draft: Draft | null | undefined = membershipExtra?.draft;
 
+  // Among the scheduled, a chat shows what it sends next, and when.
+  const filter = useBoundStore((state) => state.ui.filter);
+  const next = useBoundStore(
+    (state) => state.chat.scheduled.get(itemId)?.values().next().value,
+  );
+
   const preview =
-    +new Date(mostRecent?.timestamp || 0) >= +new Date(draft?.timestamp || 0)
-      ? mostRecent
-      : ({
-          // A draft is authored by nobody yet; sender_address set keeps it
-          // rendering as incoming, which correctly shows no status icons.
-          sender_address: "draft",
-          content: {
-            version: "1",
-            type: "text",
-            kind: "text",
-            text: draft!.text,
-          },
-          timestamp: draft!.timestamp,
-          status: {},
-        } as unknown as MessageRow);
+    filter === Filters.SCHEDULED && next
+      ? next
+      : +new Date(mostRecent?.timestamp || 0) >=
+          +new Date(draft?.timestamp || 0)
+        ? mostRecent
+        : ({
+            // A draft is authored by nobody yet; sender_address set keeps it
+            // rendering as incoming, which correctly shows no status icons.
+            sender_address: "draft",
+            content: {
+              version: "1",
+              type: "text",
+              kind: "text",
+              text: draft!.text,
+            },
+            timestamp: draft!.timestamp,
+            status: {},
+          } as unknown as MessageRow);
 
   // The member half of the same rule: whoever answered on our side, unless it
   // was me — and on the incoming side only where the room has more than one
@@ -249,8 +318,10 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
       return { count, notification };
     }
 
-    // Messages are sorted by most recent first.
+    // Messages are sorted by most recent first. A reaction is no message to
+    // answer, nor an answer.
     for (const msg of messages) {
+      if (isReaction(msg)) continue;
       if (isIncoming(msg, ownAgentId, teamChat) && !countBreak) {
         count += 1;
       } else if (
@@ -281,18 +352,30 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
 
   const isPinned = membershipExtra?.pinned;
 
+  // Instagram and TikTok contacts both read as @username.
+  const publicationName = usePublicationName(conversation);
   const igExtra =
-    conversation?.service === "instagram"
-      ? (contactAddress?.extra as InstagramContactAddressExtra | null)
+    conversation?.service === "instagram" || conversation?.service === "tiktok"
+      ? (contactAddress?.extra as
+          | InstagramContactAddressExtra
+          | TikTokContactAddressExtra
+          | null)
       : null;
 
-  // Nearest name first: the address-book entry (saved name over push name,
-  // see contactName), then the conversation. The conversation's name is last
-  // because it is the connector's — a profile name at the time the row was
-  // minted — while the entry's is ours, and renaming one should be visible.
-  // On a group or a channel there is no entry, so the subject wins by falling
-  // through; no special case needed.
+  // The contact's picture, downloaded once the row is on screen.
+  const [avatarRef, avatarSeen] = useSeen<HTMLDivElement>();
+  const picture = useMediaUrl(contactPicture(contactAddress), avatarSeen);
+
+  // Nearest name first: the contact a member keeps (see useContactName), the
+  // address-book entry (saved name over push name, see contactName), then the
+  // conversation. The conversation's name is last because it is the
+  // connector's — a profile name at the time the row was minted — while the
+  // entry's is ours, and renaming one should be visible. On a group or a
+  // channel there is no entry, so the subject wins by falling through; no
+  // special case needed.
   const name =
+    publicationName ||
+    personName ||
     contactName(contactAddress?.extra) ||
     (igExtra?.username ? `@${igExtra.username}` : undefined) ||
     conversation?.name;
@@ -310,8 +393,41 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
 
   const { translate: t, currentLanguage } = useTranslation();
 
+  // A reaction reads as what it was put on: its emoji, and a line of the
+  // message, as WhatsApp shows it.
+  const reactionPreview = (() => {
+    if (!preview || !isReaction(preview)) return;
+    const target = messages.find(
+      (m) => m.external_id && m.external_id === preview.content.re_message_id,
+    );
+    const snippet =
+      target &&
+      (("text" in target.content &&
+        typeof target.content.text === "string" &&
+        target.content.text) ||
+        mediaPreview(t, target).mediaPreviewContent);
+    const emoji = reactionEmoji(preview);
+    return snippet ? (
+      <>
+        {emoji} {t("Reacción a")} “{snippet}”
+      </>
+    ) : (
+      <>
+        {emoji} {t("Reacción")}
+      </>
+    );
+  })();
+
   function formatTime(timestamp: string): string {
     const dayjsTs = dayjs(timestamp).locale(currentLanguage);
+
+    // A scheduled message's time is ahead.
+    const ahead = dayjsTs.startOf("day").diff(dayjs().startOf("day"), "day");
+    if (ahead > 0) {
+      if (ahead < 2) return t("mañana");
+      if (ahead < 7) return dayjsTs.format("dddd");
+      return dayjsTs.format("l");
+    }
 
     const days = dayjs().diff(dayjsTs, "day", true);
 
@@ -330,8 +446,9 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
   // `mostRecent` does not distinguish between incoming/outgoing. Nonetheless
   // `severity` is used when `unread` is greater than zero. This only happens
   // when the most recent messages are of the incoming type.
+  // A reaction counts not as unread, nor here.
   const severity = severityClass(
-    tick.diff(mostRecent?.timestamp, "hours", true),
+    tick.diff(messages.find((m) => !isReaction(m))?.timestamp, "hours", true),
   );
 
   return (
@@ -340,7 +457,9 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
         <div
           className={
             "chat-list-item h-[72px] flex cursor-pointer rounded-xl group" +
-            (active ? " bg-accent" : " hover:bg-accent")
+            (active
+              ? " bg-accent [--surface:var(--color-accent)]"
+              : " hover:bg-accent hover:[--surface:var(--color-accent)]")
           }
           onClick={(e) => {
             e.stopPropagation();
@@ -349,16 +468,19 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
             void navigate({ to: "/conversations", hash: itemId });
           }}
         >
-          <div className="profile-picture pl-[10px] pr-[15px] flex items-center">
+          <div
+            ref={avatarRef}
+            className="profile-picture pl-[10px] pr-[15px] flex items-center"
+          >
             <div className="relative">
               <Avatar
-                src={igExtra?.profile_picture_url}
+                src={picture}
                 fallback={nameInitials(name || "?")}
                 size={49}
                 className="bg-accent text-accent-foreground border border-border text-[16px]"
               />
               {conversation.service !== "local" && (
-                <div className="absolute -bottom-[1px] -right-[1px] rounded-full bg-background p-[1px] leading-none">
+                <div className="absolute -bottom-[1px] -right-[1px] rounded-full bg-surface p-[1px] leading-none">
                   <ServiceIcon service={conversation.service} size={14} />
                 </div>
               )}
@@ -373,7 +495,9 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
               <div
                 className={
                   "text-[12px] ml-[6px] capitalize" +
-                  (unread.count
+                  // How long the unread have waited colors their time, not
+                  // when a scheduled message goes.
+                  (unread.count && preview !== next
                     ? ` ${severity.text} font-bold`
                     : " text-muted-foreground")
                 }
@@ -386,7 +510,7 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
               <div className="min-w-0 flex items-start text-muted-foreground">
                 {preview &&
                   isOutgoing(preview, ownAgentId, teamChat) &&
-                  statusIcon(preview.status)}
+                  statusIcon(preview.status, preview.timestamp)}
                 {previewAgentId && (
                   <div className="text-primary text-[14px] mr-1 shrink-0">
                     {agents?.find((a) => a.id === previewAgentId)?.name || "?"}:
@@ -395,12 +519,17 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
                 {/* Group sender prefix, as in WhatsApp Web */}
                 {previewSenderAddress && preview === mostRecent && (
                   <div className="text-[14px] mr-1 shrink-0 max-w-[45%] truncate">
-                    {contactName(previewSender?.extra) ||
+                    {previewPersonName ||
+                      contactName(previewSender?.extra) ||
                       formatPhoneNumber(previewSenderAddress)}
                     :
                   </div>
                 )}
                 {mediaIcon}
+                {preview?.content.type === "data" &&
+                  preview.content.kind === "share" && (
+                    <ExternalLink className="h-[14px] w-[14px] mt-[3px] mr-[3px] shrink-0" />
+                  )}
                 {draft && (
                   <div className="text-[14px] text-primary mr-1">
                     {t("Borrador:")}
@@ -413,11 +542,47 @@ export default function ChatListItem({ itemId }: { itemId: string }) {
                     </div>
                   )}
                 <div className="truncate text-[14px]">
-                  {preview?.content.type === "text" && preview.content.text}
+                  {preview && isReaction(preview) && reactionPreview}
+                  {preview?.content.type === "text" &&
+                    preview.content.kind !== "reaction" &&
+                    preview.content.text}
+                  {preview?.content.type === "data" &&
+                    preview.content.kind === "poll" &&
+                    `📊 ${preview.content.data.question}`}
+                  {preview?.content.type === "data" &&
+                    preview.content.kind === "poll_vote" &&
+                    `🗳️ ${
+                      preview.content.data.selected.join(", ") ||
+                      t("Voto retirado")
+                    }`}
+                  {preview?.content.type === "data" &&
+                    preview.content.kind === "share" &&
+                    shareLabel(preview.content.data.type, t)}
+                  {preview?.content.type === "data" &&
+                    preview.content.kind === "order" &&
+                    `🛒 ${t("Pedido")}`}
+                  {preview?.content.type === "data" &&
+                    preview.content.kind === "group_invite" &&
+                    `👥 ${preview.content.data.name ?? t("Invitación al grupo")}`}
+                  {preview?.content.type === "data" &&
+                    preview.content.kind === "unsupported" &&
+                    unsupportedLabel(preview.content, t)}
                   {preview?.content.type === "data" &&
                     preview.content.kind !== "media_placeholder" &&
-                    JSON.stringify(preview.content.data)}
+                    preview.content.kind !== "poll" &&
+                    preview.content.kind !== "poll_vote" &&
+                    preview.content.kind !== "share" &&
+                    preview.content.kind !== "order" &&
+                    preview.content.kind !== "group_invite" &&
+                    preview.content.kind !== "unsupported" &&
+                    preview.content.kind !== "reaction" &&
+                    (preview.content.text ??
+                      (preview.content.kind === "template"
+                        ? preview.content.data.name
+                        : (interactiveText(preview.content) ??
+                          JSON.stringify(preview.content.data))))}
                   {(preview?.content.type === "file" ||
+                    preview?.content.type === "parts" ||
                     (preview?.content.type === "data" &&
                       preview.content.kind === "media_placeholder")) &&
                     mediaPreviewContent}

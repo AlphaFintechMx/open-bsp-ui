@@ -1,6 +1,8 @@
 import SectionBody from "@/components/SectionBody";
 import SectionHeader from "@/components/SectionHeader";
+import { useAccountDelete } from "@/hooks/useAccountDelete";
 import Button from "@/components/Button";
+import SectionFooter from "@/components/SectionFooter";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useOrganizationAddress } from "@/queries/useOrganizationsAddresses";
 import {
@@ -10,6 +12,15 @@ import {
 import { useTranslation } from "@/hooks/useTranslation";
 import { useCurrentAgent } from "@/queries/useAgents";
 import { formatPhoneNumber } from "@/utils/FormatUtils";
+import AccountLimitAlert from "@/components/usage/AccountLimitAlert";
+import { AccountPicture } from "@/components/AccountAvatar";
+import type { WhatsAppOrganizationAddressExtra } from "@/supabase/client";
+import { useCanConnectAccount } from "@/queries/useBilling";
+import {
+  activeIssue,
+  ConnectionIssueCard,
+  isWorking,
+} from "@/components/ConnectionIssue";
 
 export const Route = createFileRoute(
   "/_auth/integrations/whatsapp-web/$orgAddressId/",
@@ -22,9 +33,19 @@ function WhatsAppWebDetails() {
   const { translate: t } = useTranslation();
   const navigate = useNavigate();
   const { data: integration } = useOrganizationAddress(orgAddressId);
-  const { data: health } = useWhatsAppWebHealth(orgAddressId);
+  // Live health exists only for a working number: a disconnected one has
+  // no session on the bridge to ask.
+  const { data: health } = useWhatsAppWebHealth(
+    integration && isWorking(integration) ? integration.address : null,
+  );
   const disconnect = useDisconnectWhatsAppWeb();
   const { data: agent } = useCurrentAgent();
+  // The account's number, typed back to delete it, by its digits.
+  const accountDelete = useAccountDelete(
+    integration,
+    integration?.address ?? "",
+  );
+  const canConnect = useCanConnectAccount();
 
   if (!integration) return;
 
@@ -34,9 +55,11 @@ function WhatsAppWebDetails() {
     ["admin", "owner"].includes(agent?.role || "") ||
     (!!integration.agent_id && integration.agent_id === agent?.id);
   const isConnected = integration.status === "connected";
+  const profile = (integration.extra as WhatsAppOrganizationAddressExtra | null)
+    ?.profile;
 
   // Durable row status is the source of truth; live health refines the label.
-  const statusText = !isConnected
+  const statusText = !isWorking(integration)
     ? t("Desconectado")
     : health
       ? health.connected && health.logged_in
@@ -45,27 +68,28 @@ function WhatsAppWebDetails() {
       : t("Conectado");
 
   const handleDisconnect = () => {
-    disconnect.mutate(integration.address, {
-      onSuccess: () => navigate({ to: "/integrations/whatsapp-web" }),
-    });
+    disconnect.mutate(integration.address);
   };
 
   return (
     <>
-      <SectionHeader title={formatPhoneNumber(integration.address)} />
+      <SectionHeader
+        title={formatPhoneNumber(integration.address)}
+        back="/integrations"
+        {...accountDelete}
+      />
 
-      <SectionBody className="pb-[40px]">
-        {/* Session-drop warning + re-pair call to action */}
-        {!isConnected && (
-          <div className="instructions">
-            <p className="text-destructive font-medium">
-              {t(
-                "La sesión se cerró (logout o baneo). Volvé a vincular el dispositivo para seguir enviando y recibiendo mensajes.",
-              )}
-            </p>
+      <SectionBody>
+        <AccountPicture row={integration} />
+        {/* What WhatsApp did; the footer reconnects */}
+        {activeIssue(integration) && (
+          <div className="mb-[12px]">
+            <ConnectionIssueCard row={integration} />
           </div>
         )}
-
+        {/* Re-pairing a disconnected number connects it anew: the cap counts
+            only connected accounts. */}
+        {!isConnected && <AccountLimitAlert />}
         <form>
           <label>
             <div className="label">{t("Número de teléfono")}</div>
@@ -77,6 +101,13 @@ function WhatsAppWebDetails() {
             />
           </label>
 
+          {profile?.about && (
+            <label>
+              <div className="label">{t("Acerca de")}</div>
+              <textarea className="text" value={profile?.about} readOnly />
+            </label>
+          )}
+
           <label>
             <div className="label">{t("Estado")}</div>
             <input
@@ -86,36 +117,46 @@ function WhatsAppWebDetails() {
               readOnly
             />
           </label>
-
-          {!isConnected ? (
-            <Button
-              type="button"
-              className="primary bg-[#00ADD8] hover:bg-[#00ADD8]/90 text-white px-4 py-2 rounded-full font-medium w-fit text-[14px]"
-              onClick={() =>
-                navigate({
-                  to: "/integrations/whatsapp-web/new",
-                  hash: (prevHash) => prevHash!,
-                })
-              }
-              disabled={!canManage}
-              disabledReason={t("Requiere permisos de administrador")}
-            >
-              {t("Volver a vincular")}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              className="primary bg-destructive text-primary-foreground hover:bg-destructive/80 px-4 py-2 rounded-full font-medium w-fit text-[14px]"
-              onClick={handleDisconnect}
-              disabled={!canManage}
-              disabledReason={t("Requiere permisos de administrador")}
-              loading={disconnect.isPending}
-            >
-              {t("Desconectar")}
-            </Button>
-          )}
         </form>
       </SectionBody>
+
+      <SectionFooter>
+        {!isConnected ? (
+          // Pairing again is the QR or code flow again, on its own page,
+          // for the owner the number had.
+          <Button
+            type="button"
+            className="primary"
+            onClick={() =>
+              navigate({
+                to: "/integrations/whatsapp-web/new",
+                search: { reconnect: integration.address },
+                hash: (prevHash) => prevHash!,
+              })
+            }
+            disabled={!canManage || !canConnect}
+            disabledReason={
+              !canConnect
+                ? t("No se pueden conectar más cuentas.")
+                : t("Requiere permisos de administrador")
+            }
+          >
+            {t("Volver a conectar")}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            className="destructive"
+            onClick={handleDisconnect}
+            confirm={t("¿Desconectar?")}
+            disabled={!canManage}
+            disabledReason={t("Requiere permisos de administrador")}
+            loading={disconnect.isPending}
+          >
+            {t("Desconectar")}
+          </Button>
+        )}
+      </SectionFooter>
     </>
   );
 }

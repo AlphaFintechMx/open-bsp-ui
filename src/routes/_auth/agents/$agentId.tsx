@@ -15,18 +15,15 @@ import { type AIAgentRow, type AIAgentUpdate } from "@/supabase/client";
 import { openLocalDirect } from "@/utils/ConversationUtils";
 import { useOrganizationsAddresses } from "@/queries/useOrganizationsAddresses";
 import SectionFooter from "@/components/SectionFooter";
-import {
-  protocols,
-  protocolLabels,
-  defaultModels,
-  creditModels,
-  apiKeyInstructions,
-} from "./new";
+import { protocols, protocolLabels, apiKeyInstructions } from "./new";
+import { useCreditModels } from "@/queries/useBilling";
 import Button from "@/components/Button";
 import SelectField from "@/components/SelectField";
 import TextAreaField from "@/components/TextAreaField";
 import SectionField from "@/components/SectionField";
 import ToolsSection from "@/components/ToolsSection";
+import ApiKeyWarning from "@/components/ApiKeyWarning";
+import { secretsApart, withSecrets } from "@/utils/AgentUtils";
 
 export const Route = createFileRoute("/_auth/agents/$agentId")({
   component: AgentDetail,
@@ -43,6 +40,7 @@ function AgentDetail() {
   const updateAgent = useUpdateAgent();
   const activeOrgId = useBoundStore((state) => state.ui.activeOrgId);
   const [provider, setProvider] = useState<keyof typeof protocols>("openai");
+  const { data: creditModels } = useCreditModels("agents");
 
   const localAddress = useOrganizationsAddresses().data?.find(
     (address) => address.service === "local",
@@ -55,15 +53,13 @@ function AgentDetail() {
     setProvider(isKnown ? apiUrl : "custom");
   }, [agent]);
 
-  // Normalize agent data to ensure tools is always an array
+  // The form edits the secrets in their places in extra; they are kept in
+  // the agent's vault.
   const normalizedAgent = useMemo(() => {
     if (!agent) return undefined;
     return {
       ...agent,
-      extra: {
-        ...agent.extra,
-        tools: agent.extra?.tools ?? [],
-      },
+      extra: withSecrets(agent.extra, agent.decrypted_vault),
     };
   }, [agent]);
 
@@ -76,6 +72,7 @@ function AgentDetail() {
   } = useForm<AIAgentUpdate>({ values: normalizedAgent });
 
   const model = useWatch({ control, name: "extra.model" });
+  const apiKey = useWatch({ control, name: "extra.api_key" });
 
   const handleChat = async () => {
     if (!activeOrgId || !localAddress || !currentAgent) return;
@@ -113,7 +110,12 @@ function AgentDetail() {
         <SectionBody>
           <form
             id="agent-form"
-            onSubmit={handleSubmit((data) => updateAgent.mutate(data))}
+            onSubmit={handleSubmit((data) =>
+              updateAgent.mutate({
+                ...data,
+                ...secretsApart(data.extra, agent.vault),
+              }),
+            )}
           >
             {/* Root view fields */}
             <label>
@@ -162,7 +164,7 @@ function AgentDetail() {
                 modalClassName="bottom-0"
                 onChange={(val) => {
                   setProvider(val);
-                  setValue("extra.model", defaultModels[val] || "");
+                  setValue("extra.model", creditModels?.[val]?.[0] || "");
 
                   const availableProtocols =
                     protocols[val as keyof typeof protocols];
@@ -217,34 +219,63 @@ function AgentDetail() {
                   placeholder={t("Clave API del proveedor")}
                   {...register("extra.api_key")}
                 />
-              </label>
+                <ApiKeyWarning provider={provider} apiKey={apiKey} />
+                {provider !== "custom" && apiKeyInstructions[provider] && (
+                  <div className="hint">
+                    <p>
+                      {t(
+                        "Usar una clave API propia no consume créditos locales y permite usar cualquier modelo.",
+                      )}
+                    </p>
+                    <p>
+                      <strong>
+                        {apiKeyInstructions[provider].free
+                          ? t("Obtené una clave gratuita:")
+                          : t("Obtené una clave:")}
+                      </strong>{" "}
+                      <a
+                        href={apiKeyInstructions[provider].url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {apiKeyInstructions[provider].label}
+                      </a>
+                      {" > "}
+                      {apiKeyInstructions[provider].steps}
+                    </p>
+                  </div>
+                )}
 
-              {provider !== "custom" && apiKeyInstructions[provider] && (
-                <div className="instructions">
-                  <p>
-                    {t(
-                      "Usar una clave API propia no consume créditos locales y permite usar cualquier modelo.",
-                    )}
-                  </p>
-                  <p>
-                    <strong>
-                      {apiKeyInstructions[provider].free
-                        ? t("Obtené una clave gratuita:")
-                        : t("Obtené una clave:")}
-                    </strong>{" "}
-                    <a
-                      href={apiKeyInstructions[provider].url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline"
-                    >
-                      {apiKeyInstructions[provider].label}
-                    </a>
-                    {" > "}
-                    {apiKeyInstructions[provider].steps}
-                  </p>
-                </div>
-              )}
+                {provider === "custom" && (
+                  <div className="hint">
+                    <p>
+                      {t(
+                        "Se envían los siguientes encabezados HTTP con cada solicitud:",
+                      )}
+                    </p>
+                    <ul>
+                      <li>
+                        <code>organization-id</code>
+                      </li>
+                      <li>
+                        <code>organization-address</code>
+                      </li>
+                      <li>
+                        <code>conversation-id</code>
+                      </li>
+                      <li>
+                        <code>agent-id</code>
+                      </li>
+                      <li>
+                        <code>contact-id</code>
+                      </li>
+                      <li>
+                        <code>contact-address</code>
+                      </li>
+                    </ul>
+                  </div>
+                )}
+              </label>
 
               <label>
                 <div className="label">{t("Modelo")}</div>
@@ -254,22 +285,24 @@ function AgentDetail() {
                   placeholder={t("Nombre del modelo")}
                   {...register("extra.model")}
                 />
+                {provider !== "custom" &&
+                  !!creditModels?.[provider]?.length && (
+                    <div className="hint">
+                      <p>
+                        {t(
+                          "Los siguientes modelos funcionan con créditos de IA:",
+                        )}
+                      </p>
+                      <ul>
+                        {creditModels[provider].map((m) => (
+                          <li key={m}>
+                            <code>{m}</code>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
               </label>
-
-              {provider !== "custom" && creditModels[provider] && (
-                <div className="instructions">
-                  <p>
-                    {t("Los siguientes modelos funcionan con créditos de IA:")}
-                  </p>
-                  <ul>
-                    {creditModels[provider].map((m) => (
-                      <li key={m}>
-                        <code>{m}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
 
               <label>
                 <div className="label">
@@ -318,36 +351,6 @@ function AgentDetail() {
                   {...register("extra.temperature", { valueAsNumber: true })}
                 />
               </label>
-
-              {provider === "custom" && (
-                <div className="instructions">
-                  <p>
-                    {t(
-                      "Se envían los siguientes encabezados HTTP con cada solicitud:",
-                    )}
-                  </p>
-                  <ul>
-                    <li>
-                      <code>organization-id</code>
-                    </li>
-                    <li>
-                      <code>organization-address</code>
-                    </li>
-                    <li>
-                      <code>conversation-id</code>
-                    </li>
-                    <li>
-                      <code>agent-id</code>
-                    </li>
-                    <li>
-                      <code>contact-id</code>
-                    </li>
-                    <li>
-                      <code>contact-address</code>
-                    </li>
-                  </ul>
-                </div>
-              )}
             </SectionField>
           </form>
         </SectionBody>

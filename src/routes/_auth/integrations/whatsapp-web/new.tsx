@@ -9,13 +9,24 @@ import Spinner from "@/components/Spinner";
 import { useTranslation } from "@/hooks/useTranslation";
 import ScopeToggle from "@/components/ScopeToggle";
 import { useConnectionScope } from "@/hooks/useConnectionScope";
+import AccountLimitAlert from "@/components/usage/AccountLimitAlert";
+import { useCanConnectAccount } from "@/queries/useBilling";
+import { useOrganizationAddress } from "@/queries/useOrganizationsAddresses";
+import { useCurrentAgent } from "@/queries/useAgents";
 import {
   useStartWhatsAppWebSession,
   usePendingWhatsAppWebSession,
 } from "@/queries/useWhatsAppWeb";
 import { isValidPhoneNumber } from "@/utils/FormatUtils";
+import FormError from "@/components/FormError";
+import PillToggle from "@/components/PillToggle";
 
 export const Route = createFileRoute("/_auth/integrations/whatsapp-web/new")({
+  // `reconnect` names a disconnected number to pair again, for the owner it
+  // had: no scope to choose.
+  validateSearch: (search): { reconnect?: string } => ({
+    reconnect: (search.reconnect as string) || undefined,
+  }),
   component: WhatsAppWebNew,
 });
 
@@ -24,10 +35,24 @@ type Method = "qr" | "code";
 function WhatsAppWebNew() {
   const { translate: t } = useTranslation();
   const navigate = useNavigate();
-  const { scope, setScope, isAdmin, agentId, allowed } = useConnectionScope();
+  const { reconnect } = Route.useSearch();
+  const { data: previous } = useOrganizationAddress(reconnect);
+  const { data: agent } = useCurrentAgent();
+  const connectionScope = useConnectionScope();
+  const { scope, setScope, isAdmin } = connectionScope;
+  const canConnect = useCanConnectAccount();
+
+  // A reconnect keeps the number's owner, which the member may manage when it
+  // is theirs, and an admin always.
+  const agentId = reconnect
+    ? (previous?.agent_id ?? undefined)
+    : connectionScope.agentId;
+  const allowed = reconnect
+    ? isAdmin || (!!previous?.agent_id && previous.agent_id === agent?.id)
+    : connectionScope.allowed;
 
   const [method, setMethod] = useState<Method>("qr");
-  const [phone, setPhone] = useState("");
+  const [phone, setPhone] = useState(reconnect ? `+${reconnect}` : "");
   const [sessionId, setSessionId] = useState<string | null>(null);
 
   const start = useStartWhatsAppWebSession();
@@ -85,9 +110,17 @@ function WhatsAppWebNew() {
 
   return (
     <>
-      <SectionHeader title={t("Vincular dispositivo")} />
+      <SectionHeader
+        title={reconnect ? t("Volver a conectar") : t("Vincular dispositivo")}
+        back={
+          reconnect
+            ? `/integrations/whatsapp-web/${reconnect}`
+            : "/integrations/new"
+        }
+      />
 
       <SectionBody>
+        <AccountLimitAlert />
         <form>
           <div className="instructions">
             <p>
@@ -98,15 +131,16 @@ function WhatsAppWebNew() {
             <p>
               <strong>{t("Importante")}</strong>
             </p>
-            <p className="text-destructive font-medium">
+            <FormError>
               {t(
                 "El uso de este método de conexión infringe los términos y condiciones de WhatsApp y tu cuenta podría ser baneada.",
               )}
-            </p>
+            </FormError>
           </div>
 
-          {/* Whose number this is - hidden once pairing is under way */}
-          {!pairedPending && !start.isPending && (
+          {/* Whose number this is - hidden once pairing is under way, and
+              settled already for a reconnect */}
+          {!reconnect && !pairedPending && !start.isPending && (
             <label>
               <div className="label">{t("Número")}</div>
               <ScopeToggle
@@ -119,30 +153,17 @@ function WhatsAppWebNew() {
 
           {/* Method toggle - hidden while a pairing session is in progress */}
           {!pairedPending && !start.isPending && (
-            <div className="flex gap-[8px]">
-              {(["qr", "code"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => switchMethod(m)}
-                  className={
-                    "px-[12px] py-[6px] rounded-full text-[14px] " +
-                    (method === m
-                      ? "bg-accent text-primary"
-                      : "text-muted-foreground hover:bg-accent")
-                  }
-                >
-                  {m === "qr" ? t("Código QR") : t("Vincular con número")}
-                </button>
-              ))}
-            </div>
+            <PillToggle
+              value={method}
+              onChange={switchMethod}
+              options={[
+                { value: "qr", label: t("Código QR") },
+                { value: "code", label: t("Vincular con número") },
+              ]}
+            />
           )}
 
-          {errorMessage && (
-            <div className="instructions">
-              <p className="text-destructive font-medium">{errorMessage}</p>
-            </div>
-          )}
+          {errorMessage && <FormError>{errorMessage}</FormError>}
 
           {/* Phone input (code method, before start) */}
           {method === "code" && !pairedPending && (
@@ -164,11 +185,13 @@ function WhatsAppWebNew() {
               <div className="bg-white p-[12px] rounded-[12px] border border-border">
                 <QRCodeSVG value={qrCode} size={220} />
               </div>
-              <p className="text-[14px] text-muted-foreground text-center">
-                {t(
-                  "Abrí WhatsApp → Dispositivos vinculados → Vincular un dispositivo y escaneá el código.",
-                )}
-              </p>
+              <div className="instructions text-center">
+                <p>
+                  {t(
+                    "Abrí WhatsApp → Dispositivos vinculados → Vincular un dispositivo y escaneá el código.",
+                  )}
+                </p>
+              </div>
             </div>
           )}
 
@@ -177,11 +200,13 @@ function WhatsAppWebNew() {
               <div className="text-[28px] font-mono tracking-[0.3em] bg-accent px-[16px] py-[12px] rounded-[12px]">
                 {pairingCode}
               </div>
-              <p className="text-[14px] text-muted-foreground text-center">
-                {t(
-                  "Abrí WhatsApp → Dispositivos vinculados → Vincular con número de teléfono e ingresá el código.",
-                )}
-              </p>
+              <div className="instructions text-center">
+                <p>
+                  {t(
+                    "Abrí WhatsApp → Dispositivos vinculados → Vincular con número de teléfono e ingresá el código.",
+                  )}
+                </p>
+              </div>
             </div>
           )}
 
@@ -208,10 +233,16 @@ function WhatsAppWebNew() {
             type="button"
             className="primary bg-[#00ADD8] hover:bg-[#00ADD8]/90 text-white w-full"
             disabled={
-              !allowed || (method === "code" && !isValidPhoneNumber(phone))
+              !allowed ||
+              !canConnect ||
+              (method === "code" && !isValidPhoneNumber(phone))
             }
             disabledReason={
-              !allowed ? t("Requiere permisos de administrador") : undefined
+              !canConnect
+                ? t("No se pueden conectar más cuentas.")
+                : !allowed
+                  ? t("Requiere permisos de administrador")
+                  : undefined
             }
             loading={start.isPending}
             onClick={beginPairing}

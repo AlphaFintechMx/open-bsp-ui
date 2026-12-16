@@ -13,7 +13,6 @@ import { useTranslation } from "@/hooks/useTranslation";
 import { Bot, Building2, MessageSquarePlus, Settings } from "lucide-react";
 import { useResizable } from "@/hooks/useResizable";
 import { useCurrentAgents } from "@/queries/useAgents";
-import StatsCenter from "@/components/stats/StatsCenter";
 
 export const Route = createFileRoute("/_auth")({
   component: AppLayout,
@@ -38,9 +37,13 @@ function AppLayout() {
   const hasAiAgents = agents?.some((a) => a.user_id === null);
   const activeConvId = useBoundStore((state) => state.ui.activeConvId);
   const setActiveConv = useBoundStore((state) => state.ui.setActiveConv);
+  // A post not published yet (scheduled, or failed) is on no platform: there
+  // is nothing to comment on.
+  const unpublished = useBoundStore((state) => {
+    const conv = state.chat.conversations.get(activeConvId || "");
+    return conv?.type === "publication" && !conv.external_id;
+  });
   const location = useLocation();
-  const pathname = location.pathname;
-  const isStatsRoute = pathname.startsWith("/stats");
 
   const [isHoveringFiles, setIsHoveringFiles] = useState(false);
 
@@ -64,7 +67,7 @@ function AppLayout() {
   console.log("active org ", activeOrgId);
   console.log("active conv", activeConvId);
 
-  const showCenterPanel = activeConvId || isStatsRoute;
+  const showCenterPanel = activeConvId;
 
   return (
     <div
@@ -96,26 +99,20 @@ function AppLayout() {
       <div
         className={
           "flex-col min-w-0 relative overflow-hidden col-span-full md:col-span-1" +
-          (isStatsRoute
-            ? " flex bg-muted"
-            : activeConvId
-              ? " flex bg-chat"
-              : " hidden md:flex bg-muted")
+          (activeConvId ? " flex bg-chat" : " hidden md:flex bg-muted")
         }
         onDragEnter={() => setIsHoveringFiles(true)}
         onDrop={() => setIsHoveringFiles(false)}
       >
-        {isStatsRoute ? (
-          <div className="overflow-y-auto h-full">
-            <StatsCenter />
-          </div>
-        ) : activeConvId ? (
+        {activeConvId ? (
           <>
-            {isHoveringFiles && <FilePicker setHovering={setIsHoveringFiles} />}
+            {isHoveringFiles && !unpublished && (
+              <FilePicker setHovering={setIsHoveringFiles} />
+            )}
             <FilePreviewer />
             <ChatHeader />
             <Chat />
-            <ChatFooter />
+            {!unpublished && <ChatFooter />}
           </>
         ) : (
           <div className="flex gap-[32px] items-center justify-center h-full">

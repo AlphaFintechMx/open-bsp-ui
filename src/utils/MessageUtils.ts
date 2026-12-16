@@ -9,6 +9,26 @@ import {
 } from "@/supabase/client";
 import useBoundStore from "@/stores/useBoundStore";
 
+/**
+ * Where a file is stored to be sent: named by the SHA-256 of its bytes
+ * (base64url), as the API names a contact's files, so the same file is always
+ * the same path and is uploaded once.
+ */
+export async function attachmentUri(
+  organizationId: string,
+  file: Blob,
+): Promise<string> {
+  const hash = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", await file.arrayBuffer()),
+  );
+  const name = btoa(String.fromCharCode(...hash))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+  return `internal://media/organizations/${organizationId}/attachments/${name}`;
+}
+
 export function newMessage(
   conv: ConversationRow,
   content: OutgoingMessage | IncomingMessage | InternalMessage,
@@ -17,11 +37,8 @@ export function newMessage(
 ): MessageInsert {
   // If a file is provided, update the FilePart with file metadata
   if (file && content.type === "file") {
-    const fileUri = `internal://media/organizations/${conv.organization_id}/attachments/${crypto.randomUUID()}`;
-
     content.file = {
       ...content.file,
-      uri: fileUri,
       mime_type: file.type,
       size: file.size,
       name: file.name,
@@ -50,7 +67,7 @@ export function newMessage(
   } as MessageInsert;
 }
 
-export function pushMessageToStore(record: MessageInsert) {
+export function pushMessageToStore(record: MessageInsert): MessageRow {
   // Let's provide a temporary timestamp so the message can be sorted.
   // We do not trust the client's time for setting the `timestamp` and `updated_at` fields. That's why.
   const now = new Date().toISOString();
@@ -66,6 +83,29 @@ export function pushMessageToStore(record: MessageInsert) {
 
   // TODO: optimistic insert (MessageInsert) lacks some fields that the store considers as present (MessageRow) - cabra 2024/07/28
   useBoundStore.getState().chat.pushMessages([optimisticRecord as MessageRow]);
+
+  return optimisticRecord as MessageRow;
+}
+
+/** Inserts the database refused, by message id: what a retry sends again.
+ * Only this session's: a refused row was never stored, so a reload drops it. */
+const refused = new Map<string, MessageInsert>();
+
+export function wasRefused(messageId: string): boolean {
+  return refused.has(messageId);
+}
+
+function findInStore(messageId: string): MessageRow | undefined {
+  for (const messages of useBoundStore.getState().chat.messages.values()) {
+    const message = messages.get(messageId);
+    if (message) return message;
+  }
+}
+
+/** Shows a message's bubble with a new status, keeping its updated_at so the
+ * row the database sends later still wins. */
+function restatus(message: MessageRow, status: MessageRow["status"]) {
+  useBoundStore.getState().chat.pushMessages([{ ...message, status }]);
 }
 
 export async function pushMessageToDb(
@@ -77,6 +117,29 @@ export async function pushMessageToDb(
   });
 
   if (insertQuery.error) {
+    // The bubble already shows the message: it fails, saying why, and the
+    // status icon offers to send it again.
+    const message = record.id ? findInStore(record.id) : undefined;
+    if (message) {
+      refused.set(message.id, record);
+      const { message: text, details, hint } = insertQuery.error;
+      restatus(message, {
+        failed: new Date().toISOString(),
+        errors: [{ message: text, details, hint }] as never,
+      });
+    }
     throw insertQuery.error;
   }
+
+  if (record.id) refused.delete(record.id);
+}
+
+/** Sends a refused message again, its bubble back to pending meanwhile. */
+export async function retrySend(messageId: string) {
+  const record = refused.get(messageId);
+  const message = findInStore(messageId);
+  if (!record || !message) return;
+
+  restatus(message, { pending: new Date().toISOString() });
+  await pushMessageToDb(record).catch(console.error);
 }

@@ -24,6 +24,7 @@ export const Filters = {
   ALL: "todas",
   UNREAD: "pendientes",
   H24: "24h",
+  SCHEDULED: "programadas",
   ARCHIVED: "archivadas",
 } as const;
 
@@ -32,22 +33,32 @@ export type Filters = (typeof Filters)[keyof typeof Filters];
 export const filters: {
   [key in Filters]: (
     conv: ConversationRow,
+    // The latest row that dates the chat; a chat holding only scheduled
+    // messages has none, and shows only among them.
     msg?: MessageRow,
     extra?: ConversationAgentExtra,
     // Pending is "someone else spoke last", and in a peerless conversation
     // "someone else" can only be answered relative to the viewer.
     ownAgentId?: string | null,
+    // The latest message that is no reaction: a reaction says nothing to
+    // answer, nor answers.
+    said?: MessageRow,
+    // The soonest of the chat's messages waiting for their time.
+    scheduled?: MessageRow,
   ) => boolean;
 } = {
-  todas: (_conv, msg, extra) => !isArchived(extra, msg),
-  pendientes: (conv, msg, extra, ownAgentId) =>
+  todas: (_conv, msg, extra) => !!msg && !isArchived(extra, msg),
+  pendientes: (conv, msg, extra, ownAgentId, said) =>
     !isArchived(extra, msg) &&
-    !!msg &&
-    isIncoming(msg, ownAgentId, isTeamChat(conv)),
+    !!said &&
+    isIncoming(said, ownAgentId, isTeamChat(conv)),
   "24h": (_conv, msg, extra) =>
     !isArchived(extra, msg) &&
     dayjs(msg?.timestamp || 0).isAfter(dayjs().subtract(1, "day")),
-  archivadas: (_conv, msg, extra) => isArchived(extra, msg),
+  // Archived or not: what is about to go out.
+  programadas: (_conv, _msg, _extra, _ownAgentId, _said, scheduled) =>
+    !!scheduled,
+  archivadas: (_conv, msg, extra) => !!msg && isArchived(extra, msg),
 } as const;
 
 export type TemplateDraft = {
@@ -81,6 +92,11 @@ export type UIState = {
   activeConvId: string | null;
   user: User | null;
   filter: keyof typeof filters;
+  // The account the list shows the conversations of (see accountKey), or all.
+  accountFilter: string | null;
+  // The account the contacts list shows the contacts of, or all: its own,
+  // apart from the conversations'.
+  contactsAccountFilter: string | null;
   searchPattern: string;
   isLoading: boolean;
   language: Language;
@@ -92,6 +108,8 @@ export type UIActions = {
   setActiveConv: (id: string | null) => void;
   setUser: (user: User | null) => void;
   setFilter: (filter: keyof typeof filters) => void;
+  setAccountFilter: (accountFilter: string | null) => void;
+  setContactsAccountFilter: (contactsAccountFilter: string | null) => void;
   setSearchPattern: (searchPattern: string) => void;
   setTemplateDraft: (convId: string, draft: TemplateDraft | null) => void;
   setLanguage: (lang: Language) => void;
@@ -115,6 +133,8 @@ export const createUISlice: StateCreator<Partial<AppState>> = (
   activeConvId: null,
   user: null,
   filter: "todas" as keyof typeof filters,
+  accountFilter: null,
+  contactsAccountFilter: null,
   searchPattern: "",
   isLoading: false,
   language: detectDefaultLanguage(),
@@ -151,6 +171,20 @@ export const createUISlice: StateCreator<Partial<AppState>> = (
       ui: {
         ...state.ui,
         filter,
+      },
+    })),
+  setAccountFilter: (accountFilter: string | null) =>
+    set((state) => ({
+      ui: {
+        ...state.ui,
+        accountFilter,
+      },
+    })),
+  setContactsAccountFilter: (contactsAccountFilter: string | null) =>
+    set((state) => ({
+      ui: {
+        ...state.ui,
+        contactsAccountFilter,
       },
     })),
   setSearchPattern: (searchPattern: string) =>

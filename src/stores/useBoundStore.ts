@@ -55,6 +55,8 @@ const useBoundStore = create<AppState>()(
         ui: {
           searchPattern: state.ui.searchPattern,
           filter: state.ui.filter,
+          accountFilter: state.ui.accountFilter,
+          contactsAccountFilter: state.ui.contactsAccountFilter,
           activeOrgId: state.ui.activeOrgId,
           language: state.ui.language,
         },
@@ -80,6 +82,7 @@ export function reset() {
         organizations: new Map(),
         conversations: new Map(),
         messages: new Map(),
+        scheduled: new Map(),
       },
     };
   });
