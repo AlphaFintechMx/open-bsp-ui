@@ -14,11 +14,19 @@ import type {
 } from "./message_types";
 import type { IncomingStatus, OutgoingStatus } from "./status_types";
 import type {
+  AgentVault,
   AIAgentExtra,
+  ApiKeyVault,
   ContactAddressExtra,
   ConversationExtra,
   OrganizationAddressExtra,
+  OrganizationAddressVault,
+  VaultKeys,
+  WebhookVault,
+  OrganizationAddressIssue,
   OrganizationExtra,
+  OrganizationVault,
+  VaultWrite,
 } from "./extra_types";
 import type { ConversationAgentExtra } from "./ui_types";
 
@@ -47,18 +55,28 @@ export type HumanAgentRow = Omit<AgentRowGenerated, "user_id" | "extra"> & {
   extra: null;
 };
 
-export type AIAgentRow = Omit<AgentRowGenerated, "user_id" | "extra"> & {
+export type AIAgentRow = Omit<
+  AgentRowGenerated,
+  "user_id" | "extra" | "vault" | "decrypted_vault"
+> & {
   user_id: null;
   extra: AIAgentExtra | null;
+  vault: VaultKeys<AgentVault> | null;
+  // Only when selected: `select("*, decrypted_vault")`.
+  decrypted_vault: AgentVault | null;
 };
 
 type AgentRowStrict = HumanAgentRow | AIAgentRow;
 
 // Only AI agents are insertable: inserting an agent with a user_id is refused
 // by the API — people join by accepting an invitation.
-export type AIAgentInsert = Omit<AgentInsertGenerated, "user_id" | "extra"> & {
+export type AIAgentInsert = Omit<
+  AgentInsertGenerated,
+  "user_id" | "extra" | "vault"
+> & {
   user_id?: null;
   extra?: AIAgentExtra | null;
+  vault?: VaultWrite<AgentVault> | null;
 };
 
 type AgentInsertStrict = AIAgentInsert;
@@ -67,8 +85,9 @@ export type HumanAgentUpdate = Omit<AgentUpdateGenerated, "extra"> & {
   extra?: null;
 };
 
-export type AIAgentUpdate = Omit<AgentUpdateGenerated, "extra"> & {
+export type AIAgentUpdate = Omit<AgentUpdateGenerated, "extra" | "vault"> & {
   extra?: AIAgentExtra | null;
+  vault?: VaultWrite<AgentVault> | null;
 };
 
 type AgentUpdateStrict = HumanAgentUpdate | AIAgentUpdate;
@@ -79,14 +98,64 @@ export type Database = MergeDeep<
     public: {
       Tables: {
         organizations: {
-          Row: { extra: OrganizationExtra | null };
-          Insert: { extra?: OrganizationExtra | null };
-          Update: { extra?: OrganizationExtra | null };
+          Row: {
+            extra: OrganizationExtra | null;
+            vault: VaultKeys<OrganizationVault> | null;
+            // Only when selected: `select("*, decrypted_vault")`.
+            decrypted_vault: OrganizationVault | null;
+          };
+          Insert: {
+            extra?: OrganizationExtra | null;
+            vault?: VaultWrite<OrganizationVault> | null;
+          };
+          Update: {
+            extra?: OrganizationExtra | null;
+            vault?: VaultWrite<OrganizationVault> | null;
+          };
+        };
+        api_keys: {
+          Row: {
+            vault: VaultKeys<ApiKeyVault> | null;
+            // Only when selected: `select("*, decrypted_vault")`.
+            decrypted_vault: ApiKeyVault | null;
+          };
+          // The key is OpenBSP's, made at insert (keep_api_key).
+          Insert: {
+            key?: string;
+            key_hash?: never;
+            vault?: never;
+          };
+        };
+        webhooks: {
+          Row: {
+            vault: VaultKeys<WebhookVault> | null;
+            // Only when selected: `select("*, decrypted_vault")`.
+            decrypted_vault: WebhookVault | null;
+          };
+          // Clients write the token; the signing secrets are OpenBSP's.
+          Insert: {
+            vault?: { token?: string | null } | null;
+          };
+          Update: {
+            vault?: { token?: string | null } | null;
+          };
         };
         organizations_addresses: {
-          Row: { extra: OrganizationAddressExtra | null };
-          Insert: { extra?: OrganizationAddressExtra | null };
-          Update: { extra?: OrganizationAddressExtra | null };
+          Row: {
+            extra: OrganizationAddressExtra | null;
+            issue: OrganizationAddressIssue | null;
+            vault: VaultKeys<OrganizationAddressVault> | null;
+            // Only when selected: `select("*, decrypted_vault")`.
+            decrypted_vault: OrganizationAddressVault | null;
+          };
+          Insert: {
+            extra?: OrganizationAddressExtra | null;
+            issue?: OrganizationAddressIssue | null;
+          };
+          Update: {
+            extra?: OrganizationAddressExtra | null;
+            issue?: OrganizationAddressIssue | null;
+          };
         };
         conversations: {
           Row: { extra: ConversationExtra | null };
@@ -162,6 +231,30 @@ export type ContactAddressInsert =
   Database["public"]["Tables"]["contacts_addresses"]["Insert"];
 export type ContactAddressUpdate =
   Database["public"]["Tables"]["contacts_addresses"]["Update"];
+
+/**
+ * A contact's address, one of three kinds, each telling what it is by its
+ * keys: a number (digits, country code first), which reaches the person on
+ * whatsapp and whatsapp-web alike; a service's own id; a handle, lowercase
+ * without its @.
+ */
+export type ContactEntry =
+  | { phone: string }
+  | { service: Database["public"]["Enums"]["service"]; address: string }
+  | { service: Database["public"]["Enums"]["service"]; username: string };
+
+export type ContactRow = Omit<
+  Database["public"]["Tables"]["contacts"]["Row"],
+  "addresses"
+> & { addresses: ContactEntry[] };
+export type ContactInsert = Omit<
+  Database["public"]["Tables"]["contacts"]["Insert"],
+  "addresses"
+> & { addresses?: ContactEntry[] };
+export type ContactUpdate = Omit<
+  Database["public"]["Tables"]["contacts"]["Update"],
+  "addresses"
+> & { addresses?: ContactEntry[] };
 
 export type AgentRow = Database["public"]["Tables"]["agents"]["Row"];
 export type AgentInsert = Database["public"]["Tables"]["agents"]["Insert"];

@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/supabase/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { quotaStatus } from "@/components/usage/quota";
+import { invokeFunction, supabase } from "@/supabase/client";
 import useBoundStore from "@/stores/useBoundStore";
 import { queryKeys } from "./queryKeys";
 
@@ -18,20 +19,117 @@ export function useProducts() {
   });
 }
 
-export function useUsage(interval: string) {
+/** The active plans with what each includes, cheapest first. */
+export function usePlans() {
+  return useQuery({
+    queryKey: queryKeys.billing.plans(),
+    queryFn: async () =>
+      await supabase
+        .schema("billing")
+        .from("plans")
+        .select("*, plans_products(*)")
+        .eq("active", true)
+        .order("price")
+        .throwOnError(),
+    staleTime: 1000 * 60 * 60,
+    select: (data) => data.data,
+  });
+}
+
+/**
+ * The models offered on AI credits, by provider, cheapest input first: those
+ * with a price in effect in billing.costs. The backend charges by that row and
+ * refuses a model without one, so pricing a model is what offers it. A row
+ * with no price withdraws it from its date on; once one is scheduled, the
+ * model is no longer offered, though it is charged until that date.
+ */
+// The models offered on AI credits for a use, per provider, cheapest first.
+export function useCreditModels(use: "agents" | "media") {
+  return useQuery({
+    queryKey: queryKeys.billing.models(),
+    queryFn: async () =>
+      await supabase
+        .schema("billing")
+        .from("costs")
+        .select("provider, product, effective_at, pricing, offered_for")
+        .eq("unit", "tokens")
+        .order("effective_at", { ascending: false })
+        .throwOnError(),
+    staleTime: 1000 * 60 * 60,
+    select: ({ data }) => {
+      const now = Date.now();
+      // Newest first, so the first row of a model in effect is its price.
+      const current = new Map<string, (typeof data)[number]>();
+      // A model leaves the list as soon as a row that takes it away is
+      // scheduled, not on its date.
+      const withdrawing = new Set<string>();
+      const offered = (row: (typeof data)[number]) =>
+        !!row.pricing && row.offered_for.includes(use);
+      for (const row of data) {
+        const key = `${row.provider}/${row.product}`;
+        if (Date.parse(row.effective_at) > now) {
+          if (!offered(row)) withdrawing.add(key);
+        } else if (!current.has(key)) {
+          current.set(key, row);
+        }
+      }
+
+      const input = (row: (typeof data)[number]) =>
+        (row.pricing as { input?: number } | null)?.input ?? 0;
+
+      const models: Record<string, string[]> = {};
+      for (const row of [...current.values()]
+        .filter(
+          (row) =>
+            offered(row) && !withdrawing.has(`${row.provider}/${row.product}`),
+        )
+        .sort(
+          (a, b) => input(a) - input(b) || a.product.localeCompare(b.product),
+        )) {
+        (models[row.provider] ??= []).push(row.product);
+      }
+      return models;
+    },
+  });
+}
+
+/** The active tiers with their caps, lowest level first. */
+export function useTiers() {
+  return useQuery({
+    queryKey: queryKeys.billing.tiers(),
+    queryFn: async () =>
+      await supabase
+        .schema("billing")
+        .from("tiers")
+        .select("*, tiers_products(*)")
+        .eq("active", true)
+        .order("level")
+        .throwOnError(),
+    staleTime: 1000 * 60 * 60,
+    select: (data) => data.data,
+  });
+}
+
+/**
+ * The organization's usage rows for an interval, oldest first. `since` keeps
+ * only the periods from that date on: day rows pile up past the API's row
+ * limit, which would cut off the newest ones.
+ */
+export function useUsage(interval: string, since?: string) {
   const orgId = useBoundStore((state) => state.ui.activeOrgId);
 
   return useQuery({
-    queryKey: queryKeys.billing.usage(orgId, interval),
-    queryFn: async () =>
-      await supabase
+    queryKey: queryKeys.billing.usage(orgId, interval, since),
+    queryFn: async () => {
+      let query = supabase
         .schema("billing")
         .from("usage")
         .select()
         .eq("organization_id", orgId!)
-        .eq("interval", interval)
-        .order("period")
-        .throwOnError(),
+        .eq("interval", interval);
+      if (since) query = query.gte("period", since);
+      return await query.order("period").throwOnError();
+    },
     enabled: !!orgId,
     select: (data) => data.data,
   });
@@ -46,12 +144,62 @@ export function useSubscription() {
       await supabase
         .schema("billing")
         .from("subscriptions")
-        .select("*, tiers(*), plans(*)")
+        .select("*, cycle_start, cycle_end, tiers(*), plans(*)")
         .eq("organization_id", orgId!)
-        .single()
+        // An organization can have none: billing does not apply to it.
+        .maybeSingle()
         .throwOnError(),
     enabled: !!orgId,
     select: (data) => data.data,
+  });
+}
+
+/**
+ * The plan change waiting for the billing cycle to end, or null. Plan changes carry what they
+ * charge, so only owners read them: for anyone else none waits.
+ */
+export function useScheduledPlanChange() {
+  const orgId = useBoundStore((state) => state.ui.activeOrgId);
+
+  return useQuery({
+    queryKey: queryKeys.billing.scheduledChange(orgId),
+    queryFn: async () =>
+      await supabase
+        .schema("billing")
+        .from("subscription_changes")
+        .select()
+        .eq("organization_id", orgId!)
+        .eq("status", "scheduled")
+        .maybeSingle()
+        .throwOnError(),
+    enabled: !!orgId,
+    select: (data) => data.data,
+  });
+}
+
+/**
+ * Moves the organization to a plan, through the billing edge function: a
+ * cheaper one when the billing cycle ends; the current one cancels the change
+ * waiting.
+ * An upgrade is refused until there is checkout.
+ */
+export function useChangePlan() {
+  const orgId = useBoundStore((state) => state.ui.activeOrgId);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (plan_id: string) => {
+      if (!orgId) throw new Error("No active organization");
+
+      await invokeFunction("billing/plan", {
+        method: "POST",
+        body: { organization_id: orgId, plan_id },
+      });
+    },
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.billing.scheduledChange(orgId),
+      }),
   });
 }
 
@@ -92,3 +240,107 @@ export function usePlanProducts() {
     select: (data) => data.data,
   });
 }
+
+/**
+ * Whether the organization can connect one more account: its connected
+ * accounts against the tier's cap. No cap (billing not set up, or a null cap)
+ * is unlimited, the same rule billing.check_limit applies when the account is
+ * created. Optimistic while loading: the database has the final word.
+ */
+export function useCanConnectAccount() {
+  const { data: usage } = useUsage("lifetime");
+  const { data: tierLimits } = useTierLimits();
+
+  const cap = tierLimits?.find(
+    (tl) => tl.product_id === "organizations_addresses",
+  )?.cap;
+
+  if (cap == null) return true;
+
+  const used =
+    usage?.find((u) => u.product_id === "organizations_addresses")?.quantity ??
+    0;
+
+  return used + 1 <= cap;
+}
+
+/**
+ * Whether the organization has met a product's cap, by quotaStatus — the rule
+ * billing.check_limit blocks with. False while loading or without a quota:
+ * the database has the final word.
+ */
+export function useQuotaReached(productId: string) {
+  const quota = useQuotas()?.find((q) => q.id === productId);
+  return !!quota && quotaStatus(quota) === "capped";
+}
+
+/**
+ * Refetches the organization's usage, for when the database refused something
+ * the cached usage said had room: the quotas catch up and lock what they cap.
+ */
+export function useRefreshUsage() {
+  const orgId = useBoundStore((state) => state.ui.activeOrgId);
+  const queryClient = useQueryClient();
+
+  return () =>
+    queryClient.invalidateQueries({
+      queryKey: queryKeys.billing.allUsage(orgId),
+    });
+}
+
+/** A refusal by billing.check_limit (HTTP 402), as the database words it. */
+export function isQuotaError(error: unknown) {
+  return (
+    error instanceof Object &&
+    "message" in error &&
+    typeof error.message === "string" &&
+    /Usage limit reached for|Insufficient balance for/.test(error.message)
+  );
+}
+
+/**
+ * One quota per product the tier limits, with what the organization used in
+ * the tier's interval, the plan's allowance and the tier's cap (null =
+ * unlimited), and for a cycle's quota the day it renews: when the billing
+ * cycle ends. Products without a tier row have no quota and are left out.
+ */
+export function useQuotas() {
+  const { data: products } = useProducts();
+  const { data: subscription } = useSubscription();
+  const { data: cycleUsage } = useUsage("cycle");
+  const { data: lifetimeUsage } = useUsage("lifetime");
+  const { data: tierLimits } = useTierLimits();
+  const { data: planProducts } = usePlanProducts();
+
+  if (!products || !subscription || !tierLimits) return undefined;
+
+  return products.flatMap((product) => {
+    const tier = tierLimits.find((tl) => tl.product_id === product.id);
+    if (!tier) return [];
+
+    const row =
+      tier.interval === "lifetime"
+        ? lifetimeUsage?.find((u) => u.product_id === product.id)
+        : cycleUsage?.find(
+            (u) =>
+              u.product_id === product.id &&
+              u.period === subscription.cycle_start,
+          );
+
+    return {
+      id: product.id,
+      name: product.name,
+      kind: product.kind,
+      unit: product.unit,
+      interval: tier.interval,
+      used: row?.quantity ?? 0,
+      included:
+        planProducts?.find((pp) => pp.product_id === product.id)?.included ??
+        null,
+      cap: tier.cap,
+      renews: tier.interval === "cycle" ? subscription.cycle_end : null,
+    };
+  });
+}
+
+export type Quota = NonNullable<ReturnType<typeof useQuotas>>[number];

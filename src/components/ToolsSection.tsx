@@ -25,6 +25,7 @@ import SectionBody from "@/components/SectionBody";
 import SectionItem from "@/components/SectionItem";
 import SelectField from "@/components/SelectField";
 import Switch from "@/components/Switch";
+import FieldError from "@/components/FieldError";
 import type {
   LocalMCPToolConfig,
   LocalHTTPToolConfig,
@@ -34,7 +35,7 @@ import type {
   ToolConfig,
 } from "@/supabase/client";
 import { useCurrentAgent } from "@/queries/useAgents";
-import { useApiKeys, useCreateApiKey } from "@/queries/useApiKeys";
+import { readApiKey, useApiKeys, useCreateApiKey } from "@/queries/useApiKeys";
 import type { OAuthCallbackMessage } from "@/routes/oauth/callback";
 
 /**
@@ -43,6 +44,32 @@ import type { OAuthCallbackMessage } from "@/routes/oauth/callback";
  * through a generic one, so everything below is written against this shape.
  */
 export type ToolsForm = { extra?: { tools?: ToolConfig[] } | null };
+
+// A tool's label as agent-client names its server: lowercase, unaccented,
+// symbols as `_`. Two labels alike would be one server, and are refused.
+const labelKey = (label: string) =>
+  label
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9_-]/g, "_");
+
+// Whether another of the agent's tools has a label alike this one's.
+function useLabelTaken(control: Control<ToolsForm>, index: number) {
+  const tools = useWatch({ control, name: "extra.tools" }) ?? [];
+  const tool = tools[index];
+  const label = tool && "label" in tool ? tool.label?.trim() : "";
+  return (
+    !!label &&
+    tools.some(
+      (other, i) =>
+        i !== index &&
+        "label" in other &&
+        !!other.label &&
+        labelKey(other.label.trim()) === labelKey(label),
+    )
+  );
+}
 
 type ToolsSectionProps = {
   control: Control<ToolsForm>;
@@ -394,9 +421,7 @@ export default function ToolsSection<T extends FieldValues & ToolsForm>(props: {
               <label className="flex items-center gap-[12px] cursor-pointer justify-between">
                 <div className="flex flex-col gap-[2px]">
                   <div className="text-foreground">{t("Calculadora")}</div>
-                  <p className="text-muted-foreground text-[14px]">
-                    {t("Evita errores de cálculo en LLMs")}
-                  </p>
+                  <p>{t("Evita errores de cálculo en LLMs")}</p>
                 </div>
                 <Switch
                   checked={hasSimpleTool("calculator")}
@@ -525,7 +550,8 @@ function MCPClientEditor({
       name: `extra.tools.${index}.config.url`,
     }) as string) || "";
 
-  const isValid = label.trim() !== "" && url.trim() !== "";
+  const taken = useLabelTaken(control, index);
+  const isValid = !taken && label.trim() !== "" && url.trim() !== "";
   const isEmpty = label.trim() === "" && url.trim() === "";
 
   // Allow back if valid OR if unchanged (empty) - empty tools get deleted
@@ -582,6 +608,9 @@ function MCPClientEditor({
               maxLength: 40,
             })}
           />
+          {taken && (
+            <FieldError error={t("Otra herramienta ya tiene este nombre")} />
+          )}
         </label>
 
         <label>
@@ -606,33 +635,34 @@ function MCPClientEditor({
             placeholder="Bearer sk-..."
             {...register(`extra.tools.${index}.config.headers.authorization`)}
           />
+          <div className="hint">
+            <p>
+              {t(
+                "Se envían los siguientes encabezados HTTP con cada solicitud:",
+              )}
+            </p>
+            <ul>
+              <li>
+                <code>organization-id</code>
+              </li>
+              <li>
+                <code>organization-address</code>
+              </li>
+              <li>
+                <code>conversation-id</code>
+              </li>
+              <li>
+                <code>agent-id</code>
+              </li>
+              <li>
+                <code>contact-id</code>
+              </li>
+              <li>
+                <code>contact-address</code>
+              </li>
+            </ul>
+          </div>
         </label>
-
-        <div className="instructions">
-          <p>
-            {t("Se envían los siguientes encabezados HTTP con cada solicitud:")}
-          </p>
-          <ul>
-            <li>
-              <code>organization-id</code>
-            </li>
-            <li>
-              <code>organization-address</code>
-            </li>
-            <li>
-              <code>conversation-id</code>
-            </li>
-            <li>
-              <code>agent-id</code>
-            </li>
-            <li>
-              <code>contact-id</code>
-            </li>
-            <li>
-              <code>contact-address</code>
-            </li>
-          </ul>
-        </div>
       </SectionBody>
     </div>
   );
@@ -660,7 +690,8 @@ function HTTPClientEditor({
       name: `extra.tools.${index}.label`,
     }) as string) || "";
 
-  const isValid = label.trim() !== "";
+  const taken = useLabelTaken(control, index);
+  const isValid = !taken && label.trim() !== "";
   const isEmpty = label.trim() === "";
 
   // Allow back if valid OR if unchanged (empty) - empty tools get deleted
@@ -717,6 +748,9 @@ function HTTPClientEditor({
               maxLength: 40,
             })}
           />
+          {taken && (
+            <FieldError error={t("Otra herramienta ya tiene este nombre")} />
+          )}
         </label>
 
         <SelectField
@@ -743,12 +777,12 @@ function HTTPClientEditor({
             placeholder="https://api.example.com/*"
             {...register(`extra.tools.${index}.config.url`)}
           />
+          <p className="hint">
+            {t(
+              "Si termina en /*, solo se permiten URLs que comiencen con esa base. De lo contrario, debe coincidir exactamente.",
+            )}
+          </p>
         </label>
-        <p>
-          {t(
-            "Si termina en /*, solo se permiten URLs que comiencen con esa base. De lo contrario, debe coincidir exactamente.",
-          )}
-        </p>
 
         <label>
           <div className="label">
@@ -760,33 +794,34 @@ function HTTPClientEditor({
             placeholder="Bearer sk-..."
             {...register(`extra.tools.${index}.config.headers.authorization`)}
           />
+          <div className="hint">
+            <p>
+              {t(
+                "Se envían los siguientes encabezados HTTP con cada solicitud:",
+              )}
+            </p>
+            <ul>
+              <li>
+                <code>organization-id</code>
+              </li>
+              <li>
+                <code>organization-address</code>
+              </li>
+              <li>
+                <code>conversation-id</code>
+              </li>
+              <li>
+                <code>agent-id</code>
+              </li>
+              <li>
+                <code>contact-id</code>
+              </li>
+              <li>
+                <code>contact-address</code>
+              </li>
+            </ul>
+          </div>
         </label>
-
-        <div className="instructions">
-          <p>
-            {t("Se envían los siguientes encabezados HTTP con cada solicitud:")}
-          </p>
-          <ul>
-            <li>
-              <code>organization-id</code>
-            </li>
-            <li>
-              <code>organization-address</code>
-            </li>
-            <li>
-              <code>conversation-id</code>
-            </li>
-            <li>
-              <code>agent-id</code>
-            </li>
-            <li>
-              <code>contact-id</code>
-            </li>
-            <li>
-              <code>contact-address</code>
-            </li>
-          </ul>
-        </div>
       </SectionBody>
     </div>
   );
@@ -833,8 +868,11 @@ function SQLClientEditor({
 
   // Validation depends on driver
   const isLibSQL = driver === "libsql";
+  const taken = useLabelTaken(control, index);
   const isValid =
-    label.trim() !== "" && (isLibSQL ? url.trim() !== "" : host.trim() !== "");
+    !taken &&
+    label.trim() !== "" &&
+    (isLibSQL ? url.trim() !== "" : host.trim() !== "");
   const isEmpty =
     label.trim() === "" && (isLibSQL ? url.trim() === "" : host.trim() === "");
 
@@ -900,6 +938,9 @@ function SQLClientEditor({
               maxLength: 40,
             })}
           />
+          {taken && (
+            <FieldError error={t("Otra herramienta ya tiene este nombre")} />
+          )}
         </label>
 
         <SelectField
@@ -1081,7 +1122,8 @@ function GoogleMCPClientEditor({
     product,
   };
 
-  const isValid = label.trim() !== "" && token.trim() !== "";
+  const taken = useLabelTaken(control, index);
+  const isValid = !taken && label.trim() !== "" && token.trim() !== "";
   const isEmpty = label.trim() === "" && token.trim() === "";
 
   // Allow back if valid OR if unchanged (empty) - empty tools get deleted
@@ -1236,6 +1278,9 @@ function GoogleMCPClientEditor({
               maxLength: 40,
             })}
           />
+          {taken && (
+            <FieldError error={t("Otra herramienta ya tiene este nombre")} />
+          )}
         </label>
 
         <p>
@@ -1248,11 +1293,7 @@ function GoogleMCPClientEditor({
           .
         </p>
 
-        <button
-          type="button"
-          className="bg-secondary text-secondary-foreground hover:bg-secondary/80 px-4 py-2 rounded-full font-medium transition-colors w-fit text-[14px] flex items-center gap-2"
-          onClick={handleGetToken}
-        >
+        <button type="button" className="chip" onClick={handleGetToken}>
           {token && <Check className="w-4 h-4" />}
           {token ? email || t("Autorizado") : t("Autorizar")}
         </button>
@@ -1338,31 +1379,29 @@ function OpenBSPMCPClientEditor({
     if (!isOwner || autoAuthDone || hasToken || !apiKeys) return;
 
     const existing = apiKeys.find((k) => k.name === "OpenBSP MCP");
-    if (existing) {
-      setValue(
-        `extra.tools.${index}.config.headers.authorization`,
-        `Bearer ${existing.key}`,
-        { shouldDirty: true },
-      );
-      setAutoAuthDone(true);
-    } else {
-      void createApiKey({ name: "OpenBSP MCP", role: "member" }).then(
-        (newKey) => {
-          if (newKey) {
-            setValue(
-              `extra.tools.${index}.config.headers.authorization`,
-              `Bearer ${newKey.key}`,
-              { shouldDirty: true },
-            );
-          }
-          setAutoAuthDone(true);
-        },
-      );
-    }
+    void (
+      existing
+        ? readApiKey(existing.id)
+        : createApiKey({ name: "OpenBSP MCP", role: "member" }).then(
+            (newKey) => newKey.decrypted_vault?.key,
+          )
+    )
+      .then((key) => {
+        if (key) {
+          setValue(
+            `extra.tools.${index}.config.headers.authorization`,
+            `Bearer ${key}`,
+            { shouldDirty: true },
+          );
+        }
+      })
+      .catch(console.error)
+      .finally(() => setAutoAuthDone(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOwner, apiKeys, autoAuthDone, hasToken]);
 
-  const isValid = label.trim() !== "" && hasToken;
+  const taken = useLabelTaken(control, index);
+  const isValid = !taken && label.trim() !== "" && hasToken;
   const isEmpty = label.trim() === "" && !hasToken;
   const canGoBack = isValid || isEmpty;
 
@@ -1382,6 +1421,14 @@ function OpenBSPMCPClientEditor({
     { value: "send_message", label: t("Enviar mensaje") },
     { value: "list_templates", label: t("Listar plantillas") },
     { value: "fetch_template", label: t("Obtener plantilla") },
+    // Every service, not only WhatsApp: conversations by their id.
+    { value: "status", label: t("Estado") },
+    { value: "inbox", label: t("Bandeja de entrada") },
+    { value: "reply", label: t("Responder") },
+    { value: "connect", label: t("Conectar una cuenta") },
+    { value: "query", label: t("Consultar la API") },
+    { value: "change", label: t("Cambiar a través de la API") },
+    { value: "api_reference", label: t("Referencia de la API") },
   ];
 
   return (
@@ -1425,6 +1472,9 @@ function OpenBSPMCPClientEditor({
               maxLength: 32,
             })}
           />
+          {taken && (
+            <FieldError error={t("Otra herramienta ya tiene este nombre")} />
+          )}
         </label>
 
         {isOwner ? (
@@ -1454,7 +1504,7 @@ function OpenBSPMCPClientEditor({
                 { required: true },
               )}
             />
-            <p className="text-muted-foreground text-[14px] mt-[4px]">
+            <p className="hint">
               {t("Obtén una API key en Configuración > API Keys")}
             </p>
           </label>

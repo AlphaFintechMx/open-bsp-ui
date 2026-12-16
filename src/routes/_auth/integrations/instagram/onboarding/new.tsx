@@ -36,7 +36,10 @@ function NewOnboardingToken() {
 
   return (
     <>
-      <SectionHeader title={t("Generar enlace")} />
+      <SectionHeader
+        title={t("Generar enlace")}
+        back="/integrations/instagram"
+      />
 
       <SectionBody>
         <form
@@ -59,11 +62,13 @@ function NewOnboardingToken() {
           )}
         >
           <fieldset disabled={!isAdmin} className="contents">
-            <p className="text-muted-foreground text-[14px]">
-              {t(
-                "Generá un enlace para que un tercero conecte su cuenta de Instagram a tu organización. No necesita tener cuenta en Open BSP ni ser miembro de tu organización.",
-              )}
-            </p>
+            <div className="instructions">
+              <p>
+                {t(
+                  "Generá un enlace para que un tercero conecte su cuenta de Instagram a tu organización. No necesita tener cuenta en OpenBSP ni ser miembro de tu organización.",
+                )}
+              </p>
+            </div>
 
             <label>
               <div className="label">{t("Nombre")}</div>

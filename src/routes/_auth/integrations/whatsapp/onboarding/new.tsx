@@ -40,7 +40,10 @@ function NewOnboardingToken() {
 
   return (
     <>
-      <SectionHeader title={t("Generar enlace")} />
+      <SectionHeader
+        title={t("Generar enlace")}
+        back="/integrations/whatsapp"
+      />
 
       <SectionBody>
         <form
@@ -65,11 +68,13 @@ function NewOnboardingToken() {
           )}
         >
           <fieldset disabled={!isAdmin} className="contents">
-            <p className="text-muted-foreground text-[14px]">
-              {t(
-                "Generá un enlace para que un tercero conecte su número de WhatsApp a tu organización. No necesita tener cuenta en OpenBSP ni ser miembro de tu organización.",
-              )}
-            </p>
+            <div className="instructions">
+              <p>
+                {t(
+                  "Generá un enlace para que un tercero conecte su número de WhatsApp a tu organización. No necesita tener cuenta en OpenBSP ni ser miembro de tu organización.",
+                )}
+              </p>
+            </div>
 
             <label>
               <div className="label">{t("Nombre")}</div>
@@ -102,11 +107,11 @@ function NewOnboardingToken() {
                 placeholder="https://example.com/webhook"
                 {...register("callback_url")}
               />
-              <div className="text-muted-foreground text-[12px] mt-[4px]">
+              <p className="hint">
                 {t(
                   "Si la configurás, los webhooks de mensajes de esta cuenta se envían directo a tu app en vez de a OpenBSP.",
                 )}
-              </div>
+              </p>
             </label>
 
             <label>
@@ -114,7 +119,7 @@ function NewOnboardingToken() {
               <input
                 type="text"
                 className="text"
-                placeholder={t("Secreto para validar el webhook")}
+                placeholder={t("Token de verificación")}
                 {...register("verify_token")}
               />
             </label>

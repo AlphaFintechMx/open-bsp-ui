@@ -6,6 +6,7 @@ import {
 import useBoundStore from "@/stores/useBoundStore";
 import Button from "@/components/Button";
 import { useTranslation } from "@/hooks/useTranslation";
+import FormError from "./FormError";
 
 export default function WhatsAppIntegration({
   onSuccess,
@@ -14,10 +15,20 @@ export default function WhatsAppIntegration({
   // useConnectionScope. Defaults to allowed for the third-party onboarding
   // flow, which has no member to ask about.
   allowed = true,
+  // Whether the tier's cap leaves room for one more account; see
+  // useCanConnectAccount.
+  canConnect = true,
+  // The button's text and style; a reconnect names itself and takes the
+  // app's primary style.
+  label,
+  className = "primary bg-[#4267b2] hover:bg-[#4267b2]/90 text-white w-full",
 }: {
   onSuccess?: (phone_number_id: string) => void;
   signupOptions?: SignupOptions;
   allowed?: boolean;
+  canConnect?: boolean;
+  label?: string;
+  className?: string;
 }) {
   const { translate: t } = useTranslation();
   const context = useContext(WhatsAppIntegrationContext);
@@ -42,20 +53,20 @@ export default function WhatsAppIntegration({
 
   return (
     <div className="flex flex-col gap-2">
-      {sdkFailed && (
-        <p className="text-destructive font-medium">{sdkErrorMessage}</p>
-      )}
+      {sdkFailed && <FormError>{sdkErrorMessage}</FormError>}
       <Button
-        disabled={!orgId || !allowed || sdkFailed}
+        disabled={!orgId || !allowed || !canConnect || sdkFailed}
         disabledReason={
           sdkFailed
             ? sdkErrorMessage
-            : !allowed
-              ? t("Requiere permisos de administrador")
-              : undefined
+            : !canConnect
+              ? t("No se pueden conectar más cuentas.")
+              : !allowed
+                ? t("Requiere permisos de administrador")
+                : undefined
         }
         loading={loading}
-        className="primary bg-[#4267b2] hover:bg-[#4267b2]/90 text-white w-full"
+        className={className}
         onClick={() =>
           context.launchWhatsAppSignup(
             onSuccess || (() => {}),
@@ -64,7 +75,7 @@ export default function WhatsAppIntegration({
           )
         }
       >
-        {t("Continuar con Facebook")}
+        {label ?? t("Continuar con Facebook")}
       </Button>
     </div>
   );

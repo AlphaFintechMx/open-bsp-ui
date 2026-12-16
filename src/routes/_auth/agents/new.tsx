@@ -3,15 +3,18 @@ import SectionHeader from "@/components/SectionHeader";
 import SectionFooter from "@/components/SectionFooter";
 import { useTranslation } from "@/hooks/useTranslation";
 import { useCreateAgent, useCurrentAgent } from "@/queries/useAgents";
+import { useCreditModels } from "@/queries/useBilling";
 import { useForm, useWatch } from "react-hook-form";
 import SectionBody from "@/components/SectionBody";
 import { type AIAgentInsert, type AIAgentExtra } from "@/supabase/client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Button from "@/components/Button";
 import SelectField from "@/components/SelectField";
 import TextAreaField from "@/components/TextAreaField";
 import SectionField from "@/components/SectionField";
 import ToolsSection from "@/components/ToolsSection";
+import ApiKeyWarning from "@/components/ApiKeyWarning";
+import { secretsApart } from "@/utils/AgentUtils";
 
 export const Route = createFileRoute("/_auth/agents/new")({
   component: AddAgent,
@@ -23,8 +26,10 @@ export const protocols: Record<
 > = {
   // Responses API support: OpenAI (native), Groq (stateless), and any
   // conforming custom endpoint. Google's OpenAI-compat layer 404s on /responses
-  // and Anthropic uses its own Messages API — chat_completions only.
-  openai: ["chat_completions", "responses"],
+  // and Anthropic uses its own Messages API — chat_completions only. The first
+  // is the one a provider starts on: OpenAI's GPT-6 models call tools only
+  // through Responses.
+  openai: ["responses", "chat_completions"],
   google: ["chat_completions"],
   anthropic: ["chat_completions"],
   groq: ["chat_completions", "responses"],
@@ -37,38 +42,6 @@ export const protocolLabels: Record<
 > = {
   chat_completions: "Chat Completions",
   responses: "Responses",
-};
-
-export const defaultModels: Record<string, string> = {
-  openai: "gpt-5-mini",
-  anthropic: "claude-sonnet-4-6",
-  google: "gemini-3-flash-preview",
-  groq: "openai/gpt-oss-20b",
-};
-
-export const creditModels: Record<string, string[]> = {
-  openai: [
-    "gpt-5.4-nano",
-    "gpt-5-mini",
-    "gpt-5.4-mini",
-    "gpt-5.3-chat-latest",
-    "gpt-5.4",
-    "gpt-5.5",
-  ],
-  anthropic: [
-    "claude-haiku-4-5",
-    "claude-sonnet-5",
-    "claude-sonnet-4-6",
-    "claude-opus-5",
-  ],
-  google: [
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-3.8-flash",
-    "gemini-3.1-pro-preview",
-  ],
-  groq: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
 };
 
 export const apiKeyInstructions: Record<
@@ -105,36 +78,49 @@ function AddAgent() {
   const createAgent = useCreateAgent();
   const { data: currentAgent } = useCurrentAgent();
   const isAdmin = ["admin", "owner"].includes(currentAgent?.role || "");
-  const [provider, setProvider] = useState<keyof typeof protocols>("groq");
+  const [provider, setProvider] = useState<keyof typeof protocols>("anthropic");
+  const { data: creditModels } = useCreditModels("agents");
 
   const {
     register,
     handleSubmit,
     setValue,
+    getValues,
     control,
     formState: { isValid, isDirty },
   } = useForm<AIAgentInsert>({
     defaultValues: {
       extra: {
         mode: "active",
-        api_url: "groq",
+        api_url: "anthropic",
         protocol: "chat_completions",
-        model: "openai/gpt-oss-20b",
+        model: "",
         tools: [],
       },
     },
   });
 
   const model = useWatch({ control, name: "extra.model" });
+  const apiKey = useWatch({ control, name: "extra.api_key" });
+
+  // Anthropic's cheapest model on credits, once the offered models arrive.
+  useEffect(() => {
+    if (!getValues("extra.model") && creditModels?.anthropic?.[0]) {
+      setValue("extra.model", creditModels.anthropic[0]);
+    }
+  }, [creditModels, getValues, setValue]);
 
   const onSubmit = (data: AIAgentInsert) => {
-    createAgent.mutate(data, {
-      onSuccess: (agent) =>
-        navigate({
-          to: `/agents/${agent.id}`,
-          hash: (prevHash) => prevHash!,
-        }),
-    });
+    createAgent.mutate(
+      { ...data, ...secretsApart(data.extra) },
+      {
+        onSuccess: (agent) =>
+          navigate({
+            to: `/agents/${agent.id}`,
+            hash: (prevHash) => prevHash!,
+          }),
+      },
+    );
   };
 
   return (
@@ -144,11 +130,13 @@ function AddAgent() {
       <SectionBody>
         <form id="create-agent-form" onSubmit={handleSubmit(onSubmit)}>
           <fieldset disabled={!isAdmin} className="contents">
-            <p>
-              {t(
-                "Configura un agente de IA que responderá automáticamente a tus conversaciones.",
-              )}
-            </p>
+            <div className="instructions">
+              <p>
+                {t(
+                  "Configura un agente de IA que responderá automáticamente a tus conversaciones.",
+                )}
+              </p>
+            </div>
 
             <label>
               <div className="label">{t("Nombre")}</div>
@@ -196,7 +184,7 @@ function AddAgent() {
                 modalClassName="bottom-0"
                 onChange={(val) => {
                   setProvider(val);
-                  setValue("extra.model", defaultModels[val] || "");
+                  setValue("extra.model", creditModels?.[val]?.[0] || "");
 
                   const availableProtocols =
                     protocols[val as keyof typeof protocols];
@@ -251,34 +239,63 @@ function AddAgent() {
                   placeholder={t("Clave API del proveedor")}
                   {...register("extra.api_key")}
                 />
-              </label>
+                <ApiKeyWarning provider={provider} apiKey={apiKey} />
+                {provider !== "custom" && apiKeyInstructions[provider] && (
+                  <div className="hint">
+                    <p>
+                      {t(
+                        "Usar una clave API propia no consume créditos locales y permite usar cualquier modelo.",
+                      )}
+                    </p>
+                    <p>
+                      <strong>
+                        {apiKeyInstructions[provider].free
+                          ? t("Obtené una clave gratuita:")
+                          : t("Obtené una clave:")}
+                      </strong>{" "}
+                      <a
+                        href={apiKeyInstructions[provider].url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {apiKeyInstructions[provider].label}
+                      </a>
+                      {" > "}
+                      {apiKeyInstructions[provider].steps}
+                    </p>
+                  </div>
+                )}
 
-              {provider !== "custom" && apiKeyInstructions[provider] && (
-                <div className="instructions">
-                  <p>
-                    {t(
-                      "Usar una clave API propia no consume créditos locales y permite usar cualquier modelo.",
-                    )}
-                  </p>
-                  <p>
-                    <strong>
-                      {apiKeyInstructions[provider].free
-                        ? t("Obtené una clave gratuita:")
-                        : t("Obtené una clave:")}
-                    </strong>{" "}
-                    <a
-                      href={apiKeyInstructions[provider].url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline"
-                    >
-                      {apiKeyInstructions[provider].label}
-                    </a>
-                    {" > "}
-                    {apiKeyInstructions[provider].steps}
-                  </p>
-                </div>
-              )}
+                {provider === "custom" && (
+                  <div className="hint">
+                    <p>
+                      {t(
+                        "Se envían los siguientes encabezados HTTP con cada solicitud:",
+                      )}
+                    </p>
+                    <ul>
+                      <li>
+                        <code>organization-id</code>
+                      </li>
+                      <li>
+                        <code>organization-address</code>
+                      </li>
+                      <li>
+                        <code>conversation-id</code>
+                      </li>
+                      <li>
+                        <code>agent-id</code>
+                      </li>
+                      <li>
+                        <code>contact-id</code>
+                      </li>
+                      <li>
+                        <code>contact-address</code>
+                      </li>
+                    </ul>
+                  </div>
+                )}
+              </label>
 
               <label>
                 <div className="label">{t("Modelo")}</div>
@@ -288,22 +305,24 @@ function AddAgent() {
                   placeholder={t("Nombre del modelo")}
                   {...register("extra.model")}
                 />
+                {provider !== "custom" &&
+                  !!creditModels?.[provider]?.length && (
+                    <div className="hint">
+                      <p>
+                        {t(
+                          "Los siguientes modelos funcionan con créditos de IA:",
+                        )}
+                      </p>
+                      <ul>
+                        {creditModels[provider].map((m) => (
+                          <li key={m}>
+                            <code>{m}</code>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
               </label>
-
-              {provider !== "custom" && creditModels[provider] && (
-                <div className="instructions">
-                  <p>
-                    {t("Los siguientes modelos funcionan con créditos de IA:")}
-                  </p>
-                  <ul>
-                    {creditModels[provider].map((m) => (
-                      <li key={m}>
-                        <code>{m}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
 
               <label>
                 <div className="label">{t("Mensajes máximos")}</div>
@@ -328,36 +347,6 @@ function AddAgent() {
                   {...register("extra.temperature", { valueAsNumber: true })}
                 />
               </label>
-
-              {provider === "custom" && (
-                <div className="instructions">
-                  <p>
-                    {t(
-                      "Se envían los siguientes encabezados HTTP con cada solicitud:",
-                    )}
-                  </p>
-                  <ul>
-                    <li>
-                      <code>organization-id</code>
-                    </li>
-                    <li>
-                      <code>organization-address</code>
-                    </li>
-                    <li>
-                      <code>conversation-id</code>
-                    </li>
-                    <li>
-                      <code>agent-id</code>
-                    </li>
-                    <li>
-                      <code>contact-id</code>
-                    </li>
-                    <li>
-                      <code>contact-address</code>
-                    </li>
-                  </ul>
-                </div>
-              )}
             </SectionField>
           </fieldset>
         </form>

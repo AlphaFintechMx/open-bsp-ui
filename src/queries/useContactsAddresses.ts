@@ -1,12 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type ContactAddressInsert,
-  type ContactAddressRow,
-  supabase,
-} from "@/supabase/client";
+import { type ContactAddressRow, supabase } from "@/supabase/client";
 import useBoundStore from "@/stores/useBoundStore";
 import { queryKeys } from "./queryKeys";
+import { formatPhoneNumber } from "@/utils/FormatUtils";
 import type { Database } from "@/supabase/db_types";
+import type {
+  InstagramContactAddressExtra,
+  SlackContactAddressExtra,
+  TikTokContactAddressExtra,
+  WhatsAppContactAddressExtra,
+} from "@/supabase/types/extra_types";
 
 type Service = Database["public"]["Enums"]["service"];
 
@@ -23,7 +26,7 @@ export function useContactAddress(
   const orgId = useBoundStore((state) => state.ui.activeOrgId);
 
   return useQuery({
-    queryKey: queryKeys.contacts.addressDetail(
+    queryKey: queryKeys.contactsAddresses.addressDetail(
       orgId,
       orgAddress,
       service,
@@ -45,137 +48,201 @@ export function useContactAddress(
   });
 }
 
-export function useContactsAddresses() {
+/**
+ * A contact's picture: a stored file (internal://) or the service's link.
+ * WhatsApp Web keeps it in the profile the bridge read; Instagram and TikTok
+ * in `picture`, their own expiring link standing in until a profile read
+ * stores one; Slack links it. Undefined when the service gives none.
+ */
+export function contactPicture(
+  row: ContactAddressRow | null | undefined,
+): string | undefined {
+  switch (row?.service) {
+    case "whatsapp-web":
+      return (
+        (row.extra as WhatsAppContactAddressExtra | null)?.profile?.picture ||
+        undefined
+      );
+    case "instagram":
+    case "tiktok": {
+      const extra = row.extra as
+        | InstagramContactAddressExtra
+        | TikTokContactAddressExtra
+        | null;
+      return extra?.picture ?? extra?.profile_picture_url;
+    }
+    case "slack":
+      return (row.extra as SlackContactAddressExtra | null)?.picture;
+  }
+}
+
+/** A contact's username on its service, as "@name"; undefined without one. */
+export function contactUsername(
+  row: ContactAddressRow | null | undefined,
+): string | undefined {
+  const username = (row?.extra as { username?: string } | null)?.username;
+  return username ? `@${username}` : undefined;
+}
+
+/**
+ * A WhatsApp contact's number, its digits: the address they are filed under,
+ * unless that is their BSUID (a user with a username whose number WhatsApp
+ * hides), then the number WhatsApp sent beside it, if any.
+ */
+export function contactPhone(
+  row: ContactAddressRow | null | undefined,
+): string | undefined {
+  if (row?.service !== "whatsapp" && row?.service !== "whatsapp-web") return;
+  const extra = row.extra as WhatsAppContactAddressExtra | null;
+  return extra?.address_type === "bsuid"
+    ? extra.phone_number || undefined
+    : row.address;
+}
+
+/**
+ * What a contact says of themself: WhatsApp's about, as the WhatsApp Web
+ * bridge reads it, or an Instagram biography. Undefined when the service
+ * gives none (the Cloud API, TikTok and Slack never do).
+ */
+export function contactBio(
+  row: ContactAddressRow | null | undefined,
+): string | undefined {
+  switch (row?.service) {
+    case "whatsapp-web":
+      return (
+        (row.extra as WhatsAppContactAddressExtra | null)?.profile?.about ||
+        undefined
+      );
+    case "instagram":
+      return (
+        (row.extra as InstagramContactAddressExtra | null)?.biography ||
+        undefined
+      );
+  }
+}
+
+/**
+ * A contact as a list reads them, after their name: their number on WhatsApp,
+ * else their username, else their address.
+ */
+export function contactHandle(row: ContactAddressRow): string {
+  const phone = contactPhone(row);
+  return (
+    (phone && formatPhoneNumber(phone)) || contactUsername(row) || row.address
+  );
+}
+
+/** The most addresses the list reads: the most recently active first. */
+export const ADDRESSES_LIMIT = 1000;
+
+/** A value as a PostgREST filter takes it, quoted: it may hold , . ( ). */
+export function quoted(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * The organization's contact addresses, the most recently active first, up to
+ * ADDRESSES_LIMIT (or `limit`): those of one account, and those a search finds by name,
+ * username, number or id. The search runs on the server, so it reaches past
+ * what the list shows. Test chats' addresses (local) are left out.
+ */
+export function useContactsAddresses({
+  search,
+  account,
+  limit = ADDRESSES_LIMIT,
+  enabled = true,
+}: {
+  search: string;
+  account?: { service: Service; address: string } | null;
+  limit?: number;
+  enabled?: boolean;
+}) {
   const userId = useBoundStore((state) => state.ui.user?.id);
   const orgId = useBoundStore((state) => state.ui.activeOrgId);
+  const term = search.trim();
+  const accountService = account?.service;
+  const accountAddress = account?.address;
 
   return useQuery({
-    queryKey: queryKeys.contacts.all(orgId),
+    queryKey: queryKeys.contactsAddresses.list(
+      orgId,
+      term,
+      accountService && `${accountService}:${accountAddress}`,
+      limit,
+    ),
     queryFn: async () => {
-      const PAGE_SIZE = 1000;
-      let allData: ContactAddressRow[] = [];
-      let offset = 0;
+      let query = supabase
+        .from("contacts_addresses")
+        .select()
+        .eq("organization_id", orgId!)
+        .neq("service", "local");
 
-      while (true) {
-        const { data: page } = await supabase
-          .from("contacts_addresses")
-          .select()
-          .eq("organization_id", orgId!)
-          .order("address", { ascending: true })
-          .range(offset, offset + PAGE_SIZE - 1)
-          .throwOnError();
-
-        allData = [...allData, ...page];
-        if (page.length < PAGE_SIZE) break;
-        offset += PAGE_SIZE;
+      if (accountService && accountAddress) {
+        query = query
+          .eq("service", accountService)
+          .eq("organization_address", accountAddress);
       }
 
-      return { data: allData };
+      if (term) {
+        // A number as it is written (+54 9 11 …) is searched by its digits,
+        // and an Argentine mobile written without its 9 also with it.
+        const digits = /^[\d\s()+.-]+$/.test(term)
+          ? term.replace(/\D/g, "")
+          : "";
+        const values = digits
+          ? [...new Set([digits, digits.replace(/^54(?=[123])/, "549")])]
+          : [term];
+        query = query.or(
+          values
+            .map((value) => quoted(`*${value}*`))
+            .flatMap((like) => [
+              `extra->>name.ilike.${like}`,
+              `extra->synced->>name.ilike.${like}`,
+              `extra->>username.ilike.${like}`,
+              `extra->>phone_number.ilike.${like}`,
+              `address.ilike.${like}`,
+            ])
+            .join(","),
+        );
+      }
+
+      return await query
+        .order("updated_at", { ascending: false })
+        .limit(limit)
+        .throwOnError();
     },
-    enabled: !!userId && !!orgId,
+    enabled: enabled && !!userId && !!orgId,
     select: (data) => data.data,
+    placeholderData: (previous) => previous,
   });
 }
 
-export function useCreateContactAddress() {
-  const queryClient = useQueryClient();
-  const orgId = useBoundStore((state) => state.ui.activeOrgId);
-
-  return useMutation({
-    mutationFn: async (data: Omit<ContactAddressInsert, "organization_id">) => {
-      if (!orgId) throw new Error("No active organization");
-
-      const { data: row } = await supabase
-        .from("contacts_addresses")
-        .insert({ ...data, organization_id: orgId })
-        .select()
-        .single()
-        .throwOnError();
-
-      return row;
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.contacts.all(orgId),
-      });
-    },
-  });
-}
-
-// Only non-synced entries are the member's to write: a synced one mirrors the
-// service's address book and RLS refuses the update.
-export function useUpdateContactAddress() {
-  const queryClient = useQueryClient();
-  const orgId = useBoundStore((state) => state.ui.activeOrgId);
-
-  return useMutation({
-    mutationFn: async (
-      data: Pick<
-        ContactAddressRow,
-        "organization_address" | "service" | "address"
-      > &
-        Pick<ContactAddressInsert, "extra" | "status">,
-    ) => {
-      if (!orgId) throw new Error("No active organization");
-
-      const { organization_address, service, address, ...patch } = data;
-
-      const { data: row } = await supabase
-        .from("contacts_addresses")
-        .update(patch)
-        .eq("organization_id", orgId)
-        .eq("organization_address", organization_address)
-        .eq("service", service)
-        .eq("address", address)
-        .select()
-        .single()
-        .throwOnError();
-
-      return row;
-    },
-    onSuccess: (row) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.contacts.all(orgId),
-      });
-      queryClient.setQueryData(
-        queryKeys.contacts.addressDetail(
-          orgId,
-          row.organization_address,
-          row.service,
-          row.address,
-        ),
-        { data: row },
-      );
-    },
-  });
-}
-
+/**
+ * An admin's request to erase a contact: the row is marked (deleted_at) and
+ * its messages with them on that account go in the background.
+ */
 export function useDeleteContactAddress() {
   const queryClient = useQueryClient();
   const orgId = useBoundStore((state) => state.ui.activeOrgId);
 
   return useMutation({
     mutationFn: async (
-      data: Pick<
+      row: Pick<
         ContactAddressRow,
         "organization_address" | "service" | "address"
       >,
-    ) => {
-      if (!orgId) throw new Error("No active organization");
-
+    ) =>
       await supabase
         .from("contacts_addresses")
         .delete()
-        .eq("organization_id", orgId)
-        .eq("organization_address", data.organization_address)
-        .eq("service", data.service)
-        .eq("address", data.address)
-        .throwOnError();
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.contacts.all(orgId),
-      });
-    },
+        .eq("organization_id", orgId!)
+        .eq("organization_address", row.organization_address)
+        .eq("service", row.service)
+        .eq("address", row.address)
+        .throwOnError(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.contactsAddresses.all(orgId),
+      }),
   });
 }

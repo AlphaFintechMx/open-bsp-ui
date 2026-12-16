@@ -8,13 +8,15 @@ import {
   useDeleteCurrentOrganization,
 } from "@/queries/useOrganizations";
 import { useCurrentAgent } from "@/queries/useAgents";
+import { useOrganizationsAddresses } from "@/queries/useOrganizationsAddresses";
 import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
 import { useForm } from "react-hook-form";
 import { useMemo } from "react";
 import useBoundStore from "@/stores/useBoundStore";
 import Button from "@/components/Button";
-import SelectField from "@/components/SelectField";
-import { type OrganizationUpdate } from "@/supabase/client";
+import OrganizationFields, {
+  type OrganizationFormValues,
+} from "@/components/OrganizationFields";
 
 export const Route = createFileRoute("/_auth/settings/organization/")({
   beforeLoad: () => {
@@ -40,6 +42,12 @@ function EditOrganization() {
   const setActiveOrg = useBoundStore((state) => state.ui.setActiveOrg);
   const updateOrg = useUpdateCurrentOrganization();
   const deleteOrg = useDeleteCurrentOrganization();
+  // The database refuses to delete an organization while one of its accounts
+  // is connected: each is disconnected through its service first.
+  const { data: addresses } = useOrganizationsAddresses();
+  const connected = addresses?.some(
+    (a) => a.service !== "local" && a.status === "connected",
+  );
 
   const normalizedOrg = useMemo(() => {
     if (!org) return undefined;
@@ -53,12 +61,14 @@ function EditOrganization() {
     };
   }, [org]);
 
-  const {
-    register,
-    handleSubmit,
-    control,
-    formState: { isValid, isDirty },
-  } = useForm<OrganizationUpdate>({ values: normalizedOrg });
+  const { register, handleSubmit, control, getFieldState, formState } =
+    useForm<OrganizationFormValues>({
+      values: normalizedOrg,
+      // The submit button is off while the form is invalid, so a field says
+      // what is wrong as soon as it is left.
+      mode: "onTouched",
+    });
+  const { isValid, isDirty } = formState;
 
   return (
     <>
@@ -72,34 +82,29 @@ function EditOrganization() {
             },
           })
         }
-        deleteDisabled={!isOwner}
-        deleteDisabledReason={t("Requiere permisos de propietario")}
+        deleteDisabled={!isOwner || connected}
+        deleteDisabledReason={
+          isOwner
+            ? t("Desconectá sus cuentas primero")
+            : t("Requiere permisos de propietario")
+        }
         deleteLoading={deleteOrg.isPending}
+        deleteConfirmName={org?.name}
       />
 
       <SectionBody>
         <form
           id="org-form"
-          onSubmit={handleSubmit((data) => updateOrg.mutate(data))}
+          onSubmit={handleSubmit((data) =>
+            // The vault's markers are not written back.
+            updateOrg.mutate({ ...data, vault: undefined }),
+          )}
         >
-          <label>
-            <div className="label">{t("Nombre")}</div>
-            <input
-              className="text"
-              placeholder={t("Nombre de la organización")}
-              disabled={!isAdmin}
-              {...register("name", { required: true })}
-            />
-          </label>
-
-          <SelectField
+          <OrganizationFields
+            register={register}
             control={control}
-            name="extra.error_messages_direction"
-            label={t("Mensajes de error")}
-            options={[
-              { value: "internal", label: t("Solo en la UI") },
-              { value: "outgoing", label: t("Visible desde WhatsApp") },
-            ]}
+            getFieldState={getFieldState}
+            formState={formState}
             disabled={!isAdmin}
           />
         </form>

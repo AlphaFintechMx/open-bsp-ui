@@ -24,7 +24,21 @@ export const queryKeys = {
       [orgId, "api_keys", id] as const,
   },
   contacts: {
+    all: (orgId: NullableId) => [orgId, "contacts"] as const,
+    detail: (orgId: NullableId, id: NullableId) =>
+      [orgId, "contacts", id] as const,
+  },
+  contactsAddresses: {
     all: (orgId: NullableId) => [orgId, "contacts_addresses"] as const,
+    list: (
+      orgId: NullableId,
+      search: string,
+      account: NullableId,
+      limit: number,
+    ) => [orgId, "contacts_addresses", "list", search, account, limit] as const,
+    // The addresses a contact's entries are, by the entries' keys.
+    matching: (orgId: NullableId, keys: string[]) =>
+      [orgId, "contacts_addresses", "matching", keys] as const,
     // contacts_addresses PK is (organization_id, organization_address,
     // service, address): an entry belongs to ONE connection's address book,
     // and the same phone digits may exist under whatsapp AND whatsapp-web.
@@ -38,6 +52,7 @@ export const queryKeys = {
   organizations: {
     all: () => ["organizations"] as const,
     detail: (id: NullableId) => ["organizations", id] as const,
+    vault: (id: NullableId) => ["organizations", id, "vault"] as const,
     addresses: (orgId: NullableId) =>
       [orgId, "organizations_addresses"] as const,
     addressDetail: (orgId: NullableId, address: NullableId) =>
@@ -58,15 +73,38 @@ export const queryKeys = {
     health: (orgId: NullableId, address: NullableId) =>
       [orgId, "whatsapp_web", "health", address] as const,
   },
+  textLimit: (service: NullableId, type: string) =>
+    ["text_limit", service, type] as const,
   billing: {
     products: () => ["billing", "products"] as const,
-    usage: (orgId: NullableId, interval: string) =>
-      [orgId, "billing", "usage", interval] as const,
+    plans: () => ["billing", "plans"] as const,
+    tiers: () => ["billing", "tiers"] as const,
+    models: () => ["billing", "models"] as const,
+    allUsage: (orgId: NullableId) => [orgId, "billing", "usage"] as const,
+    usage: (orgId: NullableId, interval: string, since?: string) =>
+      [orgId, "billing", "usage", interval, since] as const,
     subscription: (orgId: NullableId) =>
       [orgId, "billing", "subscription"] as const,
     tierLimits: (orgId: NullableId) =>
       [orgId, "billing", "tier_limits"] as const,
     planProducts: (orgId: NullableId) =>
       [orgId, "billing", "plan_products"] as const,
+    scheduledChange: (orgId: NullableId) =>
+      [orgId, "billing", "scheduled_change"] as const,
+  },
+  media: {
+    // A stored file by its internal uri, which names its organization.
+    file: (uri: NullableId) => ["media", uri] as const,
+  },
+  messages: {
+    // A message a reply quotes, by its re_message_id, when the chat has not
+    // loaded it.
+    quoted: (
+      orgId: NullableId,
+      organizationAddress: string,
+      service: string,
+      ref: NullableId,
+    ) =>
+      [orgId, "messages", "quoted", organizationAddress, service, ref] as const,
   },
 };

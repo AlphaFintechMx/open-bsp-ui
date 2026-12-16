@@ -26,11 +26,10 @@ export type Memory = {
 
 export type PreprocessingConfig = {
   mode?: "active" | "inactive";
-  model?:
-    | "gemini-2.5-flash"
-    | "gemini-3-flash-preview"
-    | "gemini-3.8-flash"
-    | "gemini-3.1-pro-preview";
+  /** A Google model; on our key, one offered for media (useCreditModels). */
+  model?: string;
+  // @ui-divergence: the form's place for the vault's key (OrganizationVault),
+  // as extra refuses it.
   api_key?: string;
   language?: string;
   extra_prompt?: string;
@@ -39,6 +38,9 @@ export type PreprocessingConfig = {
 export type OrganizationExtra = {
   media_preprocessing?: PreprocessingConfig;
   error_messages_direction?: "internal" | "outgoing";
+  // Days messages and logs are kept, a whole number from 1 to 365. Absent
+  // keeps them, which only the system sets: an update can't remove it.
+  retention_days?: number | null;
 };
 
 export type WhatsAppOrganizationAddressExtra = {
@@ -47,28 +49,109 @@ export type WhatsAppOrganizationAddressExtra = {
   phone_number?: string;
   verified_name?: string;
   flow_type?: "only_waba" | "new_phone_number" | "existing_phone_number";
-  access_token?: string; // Meta system-user token
   callback_url?: string | null;
   verify_token?: string | null;
+  // The onboarding link (onboarding_tokens.id) it last connected through;
+  // null or absent when a member connected it in the app. Every signup writes
+  // it. The link may be deleted since, and the account still says it came by
+  // one.
+  onboarding_token_id?: string | null;
+  // What WhatsApp shows of the account, read when it connects and daily
+  // since: the Business Profile API's on the Cloud API, the bridge's read on
+  // whatsapp-web (also when WhatsApp says the account's picture or about
+  // changed).
+  profile?: WhatsAppBusinessProfile | WhatsAppWebProfile;
+};
+
+// A Cloud API number's business profile, as the Business Profile API says it.
+export type WhatsAppBusinessProfile = {
+  about?: string;
+  description?: string;
+  address?: string;
+  email?: string;
+  websites?: string[];
+  vertical?: string;
+  picture?: string; // the picture as stored (internal://)
+  read_at: string; // ISO
 };
 
 export type InstagramOrganizationAddressExtra = {
   ig_user_id?: string;
   username?: string;
   name?: string;
+  biography?: string;
+  // The service's link to the picture, which expires within days.
   profile_picture_url?: string;
-  access_token?: string; // Per-IG-account OAuth user token (long-lived, 60 days)
+  // The picture as stored (internal://), kept at each profile read.
+  picture?: string;
+  // ISO; the profile's last read: at connect, then daily on the refresh sweep.
+  profile_read_at?: string;
   token_expires_at?: string; // ISO; when the long-lived token expires
   token_refreshed_at?: string; // ISO; last successful refresh (or initial issue)
   scopes?: string[]; // granted permissions
-  needs_reauth?: string; // ISO; set when a refresh failed and re-login is required
+  // The onboarding link (onboarding_tokens.id) it last connected through;
+  // null or absent when a member connected it in the app. Every signup writes
+  // it. The link may be deleted since, and the account still says it came by
+  // one.
+  onboarding_token_id?: string | null;
+  // The confirmation code Meta was given when the account's owner asked for
+  // their data to be deleted: the status URL finds the request by it. Gone
+  // when the account is connected again.
+  deletion_code?: string;
+};
+
+// address = the account's open_id. The access token lives 24 hours, the
+// refresh token a year.
+export type TikTokOrganizationAddressExtra = {
+  open_id?: string;
+  username?: string;
+  name?: string; // display name
+  biography?: string; // TikTok's bio_description
+  // The service's link to the picture, which expires within days.
+  profile_picture_url?: string;
+  // The picture as stored (internal://), kept at each profile read.
+  picture?: string;
+  // ISO; the profile's last read: at connect, then daily on the refresh sweep.
+  profile_read_at?: string;
+  token_expires_at?: string; // ISO
+  refresh_token_expires_at?: string; // ISO
+  token_refreshed_at?: string; // ISO; last successful refresh (or initial issue)
+  scopes?: string[]; // granted scopes
+  // The onboarding link (onboarding_tokens.id) it last connected through;
+  // null or absent when a member connected it in the app. Every signup writes
+  // it. The link may be deleted since, and the account still says it came by
+  // one.
+  onboarding_token_id?: string | null;
+};
+
+// organizations_addresses.issue: what the service broke, when it was the
+// service and not a member — a WhatsApp Web device logged out or barred, a
+// token that died, a WhatsApp Business account Meta unshared, deleted,
+// flagged, disabled, restricted or locked — or another organization
+// connecting the account since (moved). Over once `until` has passed.
+export type OrganizationAddressIssue = {
+  reason:
+    | "logged_out"
+    | "banned"
+    | "expired"
+    | "removed"
+    | "offboarded"
+    | "deleted"
+    | "violation"
+    | "restricted"
+    | "locked"
+    | "moved"
+    | "replaced" // whatsapp-web: another connection took the session over
+    | "outdated" // whatsapp-web: WhatsApp refuses the bridge's client
+    | "payment"; // whatsapp: Meta refuses its paid messages for its billing
+  until?: string; // ISO; when a ban or a restriction lifts
+  detail?: string; // the provider's word for it, e.g. a violation's type (SCAM)
+  url?: string; // where the provider says to fix it (payment: Meta's billing)
 };
 
 // Slack has two row shapes: the workspace anchor (address = team id,
 // agent_id null) and per-member identities (address = `${team}:${user}`,
-// agent_id set) — the latter holds the member's xoxp user token. Token keys
-// accept null so a disconnect can clear them through the merge_update
-// trigger.
+// agent_id set) — the latter's vault holds the member's xoxp user token.
 export type SlackOrganizationAddressExtra = {
   // anchor
   team_name?: string;
@@ -76,10 +159,71 @@ export type SlackOrganizationAddressExtra = {
   // personal
   team_id?: string;
   slack_user_id?: string;
-  access_token?: string | null; // xoxp user token
-  refresh_token?: string | null; // present when token rotation is enabled
   expires_at?: string; // ISO; rotated-token expiry
   scopes?: string; // comma-separated granted user scopes
+};
+
+// A vault column as it reads: `true` for each value held, at its place.
+export type VaultKeys<T> = {
+  [K in keyof T]?: NonNullable<T[K]> extends string
+    ? true
+    : VaultKeys<NonNullable<T[K]>>;
+};
+
+// A vault column as it is written, merging: a string sets a value, null
+// removes it, `true` keeps the value held, and an object merges into the one
+// held. null for the whole column removes them all.
+export type VaultWrite<T> = {
+  [K in keyof T]?: NonNullable<T[K]> extends string
+    ? T[K] | null | true
+    : VaultWrite<NonNullable<T[K]>> | null;
+};
+
+// agents.decrypted_vault: an AI agent's secrets. A tool's are under its
+// label, and go with it. Read when selected, by admins and owners.
+export type AgentVault = {
+  // The provider's key (absent: ours, and the agent's use is billed).
+  api_key?: string;
+  tools?: Record<string, AgentToolVault>;
+};
+
+// An agent's tool's secrets: the headers of an MCP server or HTTP client, a
+// SQL database's password or token.
+export type AgentToolVault = {
+  headers?: Record<string, string>;
+  password?: string;
+  token?: string;
+};
+
+// organizations.decrypted_vault: the organization's secrets. Read when
+// selected, by admins and owners.
+export type OrganizationVault = {
+  media_preprocessing?: {
+    // The Google key (absent: ours, and preprocessing is billed).
+    api_key?: string;
+  };
+};
+
+// webhooks.decrypted_vault: the owner's token, and the signing secrets
+// OpenBSP makes. Read when selected, by owners.
+export type WebhookVault = {
+  token?: string;
+  signing_secret?: string;
+  previous_signing_secret?: string;
+};
+
+// api_keys.decrypted_vault: the key, which OpenBSP makes at insert and never
+// changes. Read when selected, by owners.
+export type ApiKeyVault = {
+  key?: string;
+};
+
+// organizations_addresses.decrypted_vault: the account's credentials, kept in
+// Supabase Vault. Read when selected (`select("*, decrypted_vault")`), and
+// only by owners: null for everyone else, and on a member's personal account.
+export type OrganizationAddressVault = {
+  access_token?: string;
+  refresh_token?: string;
 };
 
 // Union — the column accepts either shape; consumers narrow via the row's
@@ -87,7 +231,8 @@ export type SlackOrganizationAddressExtra = {
 export type OrganizationAddressExtra =
   | WhatsAppOrganizationAddressExtra
   | InstagramOrganizationAddressExtra
-  | SlackOrganizationAddressExtra;
+  | SlackOrganizationAddressExtra
+  | TikTokOrganizationAddressExtra;
 
 /**
  * Only the service role writes this on every service but `local` — RLS grants
@@ -130,6 +275,9 @@ export type ConversationExtra = {
   purpose?: string;
   /** im only: the counterpart Slack user id */
   user?: string;
+  // TikTok (service = 'tiktok'; address = the customer's unique_identifier)
+  /** The conversation's id at TikTok, which sends address. */
+  tiktok_conversation_id?: string;
 };
 
 export type WhatsAppContactAddressExtra = {
@@ -145,18 +293,48 @@ export type WhatsAppContactAddressExtra = {
   };
   replaces_address?: string;
   replaced_by_address?: string;
+  // whatsapp-web only: what WhatsApp says of the person, as the bridge read it.
+  profile?: WhatsAppWebProfile;
+};
+
+// A person's profile as the whatsmeow bridge posts it, whole at each read:
+// every field is present, empty when WhatsApp says nothing of it.
+export type WhatsAppWebProfile = {
+  about: string;
+  verified_name: string; // a business's
+  verified_level: string;
+  picture_id: string; // WhatsApp's id of the picture
+  picture: string; // the picture as stored (internal://)
+  lid: string;
+  devices: number;
+  read_at: string; // ISO
 };
 
 export type InstagramContactAddressExtra = {
   name?: string;
   username?: string;
   biography?: string;
+  // The service's link to the picture, which expires within days.
   profile_picture_url?: string;
+  // The picture as stored (internal://), kept at each profile read.
+  picture?: string;
   // ISO timestamp — set on every fetch (success or failure) so the TTL guard
   // suppresses retries until the refresh window elapses.
   name_fetched_at?: string;
   replaces_address?: string;
   replaced_by_address?: string;
+};
+
+export type TikTokContactAddressExtra = {
+  name?: string; // display name
+  username?: string;
+  // The service's link to the picture, which expires within days.
+  profile_picture_url?: string;
+  // The picture as stored (internal://), kept at each profile read.
+  picture?: string;
+  // ISO timestamp — set on every fetch (success or failure) so the TTL guard
+  // suppresses retries until the refresh window elapses.
+  name_fetched_at?: string;
 };
 
 export type SlackContactAddressExtra = {
@@ -175,7 +353,8 @@ export type SlackContactAddressExtra = {
 export type ContactAddressExtra =
   | WhatsAppContactAddressExtra
   | InstagramContactAddressExtra
-  | SlackContactAddressExtra;
+  | SlackContactAddressExtra
+  | TikTokContactAddressExtra;
 
 // The display name of a contacts_addresses row: the name the user saved in
 // the service's address book (synced) wins over the name the contact set for
@@ -214,6 +393,8 @@ export type LocalMCPToolConfig = {
     url: string;
     // @ui-divergence: `product` includes "openbsp" (API: "calendar" | "sheets").
     product?: "calendar" | "sheets" | "openbsp";
+    // Kept in the agent's vault under the label (AgentVault), as extra
+    // refuses them: agent-client puts them here to run the tool.
     headers?: Record<string, string>;
     allowed_tools?: string[];
     files?: string[];
@@ -233,6 +414,8 @@ export type LocalHTTPToolConfig = {
   type: "http";
   label: string; // client label
   config: {
+    // Kept in the agent's vault under the label (AgentVault), as extra
+    // refuses them: agent-client puts them here to run the tool.
     headers?: Record<string, string>;
     url?: string;
     methods?: string[];
@@ -247,9 +430,18 @@ export type ToolConfig =
   | LocalMCPToolConfig;
 
 /**
- * A human agent has no defined `extra`: `role` is a column (access control,
- * typed), and invitations are their own table.
+ * A human agent's `extra`: `role` is a column (access control, typed), and
+ * invitations are their own table. What is left is what the remote MCP server
+ * (mcp/) remembers for the person in this organization.
  */
+export type HumanAgentExtra = {
+  mcp?: {
+    /** When they last chose to work in this organization: the latest wins. */
+    picked_at?: string;
+    /** created_at of the last message their inbox read here. */
+    inbox_cursor?: string;
+  };
+};
 
 export type AIAgentExtra = {
   /**
@@ -258,7 +450,7 @@ export type AIAgentExtra = {
    * column; this is the half that stayed.
    */
   role?: string;
-  mode?: "active" | "draft" | "inactive";
+  mode?: "active" | "inactive";
   /**
    * Debounce: how long to wait for the contact to finish typing before
    * answering, so a burst of messages gets one reply. Was an organization
@@ -274,6 +466,8 @@ export type AIAgentExtra = {
   welcome_message?: string;
   description?: string;
   api_url?: string;
+  // @ui-divergence: the form's place for the vault's key (AgentVault), as
+  // extra refuses it.
   api_key?: string;
   model?: string;
   protocol?: "chat_completions" | "responses";

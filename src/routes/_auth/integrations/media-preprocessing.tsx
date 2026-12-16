@@ -5,17 +5,16 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "@/hooks/useTranslation";
 import {
   useCurrentOrganization,
+  useCurrentOrganizationVault,
   useUpdateCurrentOrganization,
 } from "@/queries/useOrganizations";
 import { useCurrentAgent } from "@/queries/useAgents";
+import { useCreditModels } from "@/queries/useBilling";
 import Button from "@/components/Button";
 import SelectField from "@/components/SelectField";
 import TextAreaField from "@/components/TextAreaField";
 import Switch from "@/components/Switch";
-import {
-  type OrganizationUpdate,
-  type PreprocessingConfig,
-} from "@/supabase/client";
+import { type OrganizationUpdate } from "@/supabase/client";
 import { useForm, Controller } from "react-hook-form";
 import { useMemo } from "react";
 
@@ -28,27 +27,42 @@ export const Route = createFileRoute("/_auth/integrations/media-preprocessing")(
 function MediaPreprocessingSettings() {
   const { translate: t } = useTranslation();
   const { data: org } = useCurrentOrganization();
+  const { data: vault } = useCurrentOrganizationVault();
   const { data: agent } = useCurrentAgent();
   const updateOrg = useUpdateCurrentOrganization();
+  const { data: creditModels } = useCreditModels("media");
+  const googleModels = creditModels?.google;
 
   const isAdmin = ["admin", "owner"].includes(agent?.role || "");
 
+  // The form edits the Google key in its place in extra; it is kept in the
+  // organization's vault.
   const normalizedOrg = useMemo(() => {
     if (!org) return undefined;
     return {
       ...org,
+      // Its markers are not written back: the key is, below.
+      vault: undefined,
       extra: {
         ...org.extra,
         media_preprocessing: {
           mode: "inactive" as "active" | "inactive",
-          model: "gemini-2.5-flash" as NonNullable<
-            PreprocessingConfig["model"]
-          >,
+          // Google's cheapest model on credits, until one is picked.
+          model: googleModels?.[0],
           ...org.extra?.media_preprocessing,
+          api_key: vault?.media_preprocessing?.api_key ?? "",
         },
       },
     };
-  }, [org]);
+  }, [org, vault, googleModels]);
+
+  // The org's own model stays listed even when it isn't offered on credits
+  // (one picked for its own API key).
+  const current = org?.extra?.media_preprocessing?.model;
+  const modelOptions = [
+    ...(current && !googleModels?.includes(current) ? [current] : []),
+    ...(googleModels ?? []),
+  ].map((m) => ({ value: m, label: m }));
 
   const {
     register,
@@ -64,7 +78,15 @@ function MediaPreprocessingSettings() {
       <SectionBody>
         <form
           id="media-preprocessing-form"
-          onSubmit={handleSubmit((data) => updateOrg.mutate(data))}
+          onSubmit={handleSubmit(({ extra, ...data }) => {
+            const { api_key: apiKey, ...settings } =
+              extra?.media_preprocessing ?? {};
+            updateOrg.mutate({
+              ...data,
+              extra: { ...extra, media_preprocessing: settings },
+              vault: { media_preprocessing: { api_key: apiKey || null } },
+            });
+          })}
         >
           <Controller
             control={control}
@@ -90,12 +112,7 @@ function MediaPreprocessingSettings() {
             control={control}
             name="extra.media_preprocessing.model"
             label={t("Modelo")}
-            options={[
-              { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-              { value: "gemini-3-flash-preview", label: "Gemini 3 Flash" },
-              { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
-              { value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro" },
-            ]}
+            options={modelOptions}
             disabled={!isAdmin}
           />
 
@@ -104,26 +121,22 @@ function MediaPreprocessingSettings() {
             <input
               type="password"
               className="text"
-              placeholder="sk-..."
+              placeholder="AIza..."
               disabled={!isAdmin}
               {...register("extra.media_preprocessing.api_key")}
             />
-          </label>
-
-          <div className="instructions">
-            <p>
+            <p className="hint">
               <strong>{t("Obtené una clave gratuita:")}</strong>{" "}
               <a
                 href="https://aistudio.google.com/app/apikey"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="underline"
               >
                 aistudio.google.com
               </a>
               {" > "}Get API key {" > "} Create API key
             </p>
-          </div>
+          </label>
 
           <label>
             <div className="label">{t("Idioma")}</div>
