@@ -1,0 +1,37 @@
+name: Build and Push to Attic
+
+on:
+  push:
+    branches:
+      - main
+      - production
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-attic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-push:
+    name: Build Nix package and push to Attic
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d85838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Build package
+        run: nix build .#default
+
+      - name: Push to Attic cache
+        env:
+          ATTIC_PUSH_TOKEN: ${{ secrets.ATTIC_PUSH_TOKEN }}
+        run: |
+          nix shell nixpkgs#attic-client -c attic login alphapps https://cache.alphapm.mx "$ATTIC_PUSH_TOKEN"
+          nix shell nixpkgs#attic-client -c attic push alphapps ./result
