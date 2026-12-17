@@ -1,4 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { getRuntimeEnv } from "@/lib/runtimeEnv";
 import SectionHeader from "@/components/SectionHeader";
 import { useTranslation } from "@/hooks/useTranslation";
 import { useApiKey, useDeleteApiKey } from "@/queries/useApiKeys";
@@ -54,7 +55,7 @@ function ApiKeyDetail() {
                 <li>
                   <code className="font-mono">authorization:</code>{" "}
                   <code className="font-mono break-all">
-                    {import.meta.env.VITE_SUPABASE_ANON_KEY}
+                    {getRuntimeEnv("VITE_SUPABASE_ANON_KEY")}
                   </code>
                 </li>
                 <li>

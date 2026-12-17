@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { getRuntimeEnv } from "@/lib/runtimeEnv";
 import {
   ArrowLeft,
   Calendar,
@@ -253,7 +254,7 @@ export default function ToolsSection<T extends FieldValues & ToolsForm>(props: {
       type: "mcp",
       label: "",
       config: {
-        url: `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/mcp`,
+        url: `${getRuntimeEnv("VITE_SUPABASE_URL")}/functions/v1/mcp`,
         product: "openbsp",
         allowed_tools: defaultTools,
       },

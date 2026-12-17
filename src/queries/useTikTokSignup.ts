@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { getRuntimeEnv } from "@/lib/runtimeEnv";
 import { invokeFunction, type OrganizationAddressRow } from "@/supabase/client";
 import useBoundStore from "@/stores/useBoundStore";
 import { queryKeys } from "./queryKeys";
 
-const FUNCTIONS_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1`;
+const FUNCTIONS_URL = `${getRuntimeEnv("VITE_SUPABASE_URL")}/functions/v1`;
 
 /**
  * Builds the TikTok account holder authorize URL server-side (the client_key
@@ -21,7 +22,7 @@ export async function getTikTokAuthorizeUrl(
 
   const res = await fetch(url, {
     headers: {
-      Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+      Authorization: `Bearer ${getRuntimeEnv("VITE_SUPABASE_ANON_KEY")}`,
     },
   });
 

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect, useCallback } from "react";
+import { getRuntimeEnv } from "@/lib/runtimeEnv";
 import { useTranslation } from "@/hooks/useTranslation";
 import Button from "@/components/Button";
 import OnboardLimitNotice from "@/components/OnboardLimitNotice";
@@ -36,10 +37,10 @@ type OnboardToken = {
 };
 
 async function validateToken(token: string): Promise<TokenValidation> {
-  const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/whatsapp-management/onboard?token=${token}`;
+  const url = `${getRuntimeEnv("VITE_SUPABASE_URL")}/functions/v1/whatsapp-management/onboard?token=${token}`;
   const res = await fetch(url, {
     headers: {
-      Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+      Authorization: `Bearer ${getRuntimeEnv("VITE_SUPABASE_ANON_KEY")}`,
     },
   });
   const data = (await res.json()) as OnboardToken;
@@ -100,11 +101,11 @@ function Onboard() {
 
     window.__waSignupReport = (event, data) => {
       fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/whatsapp-management/onboard/events`,
+        `${getRuntimeEnv("VITE_SUPABASE_URL")}/functions/v1/whatsapp-management/onboard/events`,
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+            Authorization: `Bearer ${getRuntimeEnv("VITE_SUPABASE_ANON_KEY")}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ token, event, data }),
@@ -129,19 +130,19 @@ function Onboard() {
 
           const payload: SignupPayload = {
             code,
-            application_id: import.meta.env.VITE_META_APP_ID,
+            application_id: getRuntimeEnv("VITE_META_APP_ID"),
             phone_number_id: sessionInfo.phone_number_id,
             waba_id: sessionInfo.waba_id,
             business_id: sessionInfo.business_id,
             flow_type: sessionInfo.flow_type,
           };
 
-          const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/whatsapp-management/onboard`;
+          const url = `${getRuntimeEnv("VITE_SUPABASE_URL")}/functions/v1/whatsapp-management/onboard`;
 
           fetch(url, {
             method: "POST",
             headers: {
-              Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+              Authorization: `Bearer ${getRuntimeEnv("VITE_SUPABASE_ANON_KEY")}`,
               "Content-Type": "application/json",
             },
             body: JSON.stringify({ token, ...payload }),
@@ -173,7 +174,7 @@ function Onboard() {
         }
       },
       {
-        config_id: import.meta.env.VITE_FB_LOGIN_CONFIG_ID,
+        config_id: getRuntimeEnv("VITE_FB_LOGIN_CONFIG_ID"),
         response_type: "code",
         override_default_response_type: true,
         extras: {

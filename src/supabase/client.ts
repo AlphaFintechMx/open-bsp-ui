@@ -2,6 +2,7 @@ import {
   createClient,
   type FunctionInvokeOptions,
 } from "@supabase/supabase-js";
+import { getRuntimeEnv } from "@/lib/runtimeEnv";
 import type { Database } from "./types/database_types";
 import type { IncomingMessage, OutgoingMessage } from "./types/message_types";
 import type { IncomingStatus, OutgoingStatus } from "./types/status_types";
@@ -27,8 +28,8 @@ export * from "./types/database_types";
 //===================================
 
 export const supabase = createClient<Database>(
-  import.meta.env.VITE_SUPABASE_URL!,
-  import.meta.env.VITE_SUPABASE_ANON_KEY!,
+  getRuntimeEnv("VITE_SUPABASE_URL")!,
+  getRuntimeEnv("VITE_SUPABASE_ANON_KEY")!,
   {
     auth: {
       flowType: "pkce",

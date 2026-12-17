@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { getRuntimeEnv } from "@/lib/runtimeEnv";
 import { useTranslation } from "@/hooks/useTranslation";
 import { useInstagramSignup } from "@/queries/useInstagramSignup";
 import OnboardLimitNotice from "@/components/OnboardLimitNotice";
@@ -148,12 +149,12 @@ function OnboardCallback({ token }: { token: string }) {
     }
 
     const redirect_uri = `${window.location.origin}${IG_REDIRECT_PATH}`;
-    const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/instagram-management/onboard`;
+    const url = `${getRuntimeEnv("VITE_SUPABASE_URL")}/functions/v1/instagram-management/onboard`;
 
     fetch(url, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+        Authorization: `Bearer ${getRuntimeEnv("VITE_SUPABASE_ANON_KEY")}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ token, code, redirect_uri }),

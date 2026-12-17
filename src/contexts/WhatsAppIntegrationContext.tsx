@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useCallback, useEffect } from "react";
+import { getRuntimeEnv } from "@/lib/runtimeEnv";
 import {
   useWhatsAppSignup,
   useWhatsAppSignupEvent,
@@ -88,7 +89,7 @@ export function WhatsAppIntegrationProvider({
 
     window.fbAsyncInit = function () {
       window.FB?.init({
-        appId: import.meta.env.VITE_META_APP_ID,
+        appId: getRuntimeEnv("VITE_META_APP_ID"),
         autoLogAppEvents: true,
         xfbml: true,
         version: FB_API_VERSION,
@@ -222,7 +223,7 @@ export function WhatsAppIntegrationProvider({
             const payload: SignupPayload = {
               code,
               agent_id: options?.agent_id,
-              application_id: import.meta.env.VITE_META_APP_ID,
+              application_id: getRuntimeEnv("VITE_META_APP_ID"),
               phone_number_id: sessionInfo.phone_number_id,
               waba_id: sessionInfo.waba_id,
               business_id: sessionInfo.business_id,
@@ -250,7 +251,7 @@ export function WhatsAppIntegrationProvider({
         {
           // A Facebook Login for Business configuration with products selected, which
           // is what makes the flow Embedded Signup v4: https://developers.facebook.com/apps/629323992623834/business-login/configurations/?business_id=153181867762503
-          config_id: import.meta.env.VITE_FB_LOGIN_CONFIG_ID,
+          config_id: getRuntimeEnv("VITE_FB_LOGIN_CONFIG_ID"),
           response_type: "code", // Must be set to 'code' for System User access token
           override_default_response_type: true,
           extras: {

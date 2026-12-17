@@ -11,3 +11,11 @@ interface ImportMetaEnv {
   /** Optional: Tech Provider login flow. */
   readonly VITE_FB_LOGIN_CONFIG_ID?: string;
 }
+
+type RuntimeEnv = {
+  [K in keyof ImportMetaEnv]?: string;
+};
+
+interface Window {
+  __APP_ENV__?: RuntimeEnv;
+}
